@@ -93,6 +93,8 @@ func router(ctx context.Context, secret string, allowedOrigins []string, rateLim
 		r.Delete("/transports/{name}", deleteResourceTransport)
 
 		r.Get("/tags", getAllTags)
+		// Configured point inventory (no values, no settings), paginated.
+		r.Get("/tags/catalog", getTagsCatalog)
 		r.Post("/write", writeTag)
 		// Batch writes: sequential per-command execution;
 		// per-command results + counts, audit/DLQ identical to single.

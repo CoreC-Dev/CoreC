@@ -93,6 +93,46 @@ curl http://localhost:9090/tags \
 
 ---
 
+## 点表目录 — `GET /tags/catalog`
+
+返回**已配置点位**的清单（不是最新值）：用于核对点表、生成配置草稿或回答"这个驱动配了哪些点"。不含驱动/传输的 `settings`，也不含任何凭据。
+
+### 请求
+
+```http
+GET /tags/catalog?driver=plc1&limit=100&cursor=
+```
+
+| 参数 | 说明 |
+|:---|:---|
+| `driver` | 只看某个驱动 |
+| `limit` | 每页条数，默认 200，上限 500 |
+| `cursor` | 上一页返回的 `next_cursor`；省略表示第一页 |
+
+### 响应
+
+```json
+{
+  "tags": [
+    { "driver": "plc1", "name": "temp", "address": "40001", "type": "float32", "interval": "1s" },
+    { "driver": "plc1", "name": "press", "address": "40002", "type": "float32", "protect": "read-only" }
+  ],
+  "total": 2
+}
+```
+
+| 字段 | 说明 |
+|:---|:---|
+| `tags[].driver` / `name` | 点位身份 |
+| `tags[].address` / `type` | 设备地址与数据类型 |
+| `tags[].group` / `interval` | 分组与采集周期（可选） |
+| `tags[].scale` / `offset` / `deadband` | 变换与抑制参数（可选） |
+| `tags[].protect` | 写保护声明（`read-only` 等） |
+| `total` | 过滤后的点位总数 |
+| `next_cursor` | 还有下一页时给出 |
+
+`limit` 非正整数、`cursor` 非非负整数 → `400`；无活动配置 → `503`。
+
 ## 写入标签值
 
 向指定设备的指定标签写入值。写入指令通过核心 `WriteTag` 方法转发至对应驱动的 `Write` 接口，不阻塞上行采集管道。
