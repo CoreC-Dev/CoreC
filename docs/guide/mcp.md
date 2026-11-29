@@ -99,6 +99,25 @@ go build -o corec-mcp ./cmd/corec-mcp
 
 写类工具：任何非 2xx（含 read-only `400`、限速 `429`、鉴权 `401`、`5xx`）都 `isError=true`，文本原样携带状态码与拒绝理由供智能体区分；仅 `validate_configs` 的 `400` 降级为 `false`。
 
+## 资源与提示词
+
+除工具外，`corec-mcp` 还发布两个只读资源，客户端可以直接挂到对话里，不必调用工具：
+
+| 资源 URI | 内容 |
+|:---|:---|
+| `corec://config/projection` | 配置脱敏投影（`GET /configs/projection?scope=all`） |
+| `corec://diagnostics/snapshot?driver=&transport=&tag=&since=&until=&include=&limit=` | 诊断证据包；查询串可选，指向单个主体时带上 |
+
+`resources/read` 每次实时向控制面取数，不缓存：读到的就是那一次请求的结果。
+
+提示词（`prompts/list` / `prompts/get`）：
+
+| 名称 | 参数 | 作用 |
+|:---|:---|:---|
+| `diagnose_no_data` | `driver`（必填） | 要求先读该驱动的诊断资源、逐条引用证据 id，再区分事实与假设并列出下一步 |
+
+提示词只提供起始文本，不授予任何权限；模型仍然只能通过工具做事，工具集合仍受 `-allow-write` 控制。
+
 ## 客户端配置示例
 
 以 Claude Desktop 的 `claude_desktop_config.json` 为例（MCP 标准 `mcpServers` 形状，其他客户端大同小异）：

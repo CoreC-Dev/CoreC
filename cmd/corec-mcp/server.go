@@ -111,9 +111,13 @@ func (s *server) handleLine(line []byte) any {
 	case "tools/call":
 		return s.handleToolCall(req)
 	case "resources/list":
-		return s.ok(req.ID, map[string]any{"resources": []any{}})
+		return s.ok(req.ID, map[string]any{"resources": s.resourceList()})
+	case "resources/read":
+		return s.readResource(req)
 	case "prompts/list":
-		return s.ok(req.ID, map[string]any{"prompts": []any{}})
+		return s.ok(req.ID, map[string]any{"prompts": promptCatalog()})
+	case "prompts/get":
+		return s.getPrompt(req)
 	default:
 		return s.fail(req.ID, codeMethodNotFound, "method not found: "+req.Method)
 	}
@@ -133,7 +137,9 @@ func (s *server) initializeResult(version string) map[string]any {
 	return map[string]any{
 		"protocolVersion": version,
 		"capabilities": map[string]any{
-			"tools": map[string]any{},
+			"tools":     map[string]any{},
+			"resources": map[string]any{},
+			"prompts":   map[string]any{},
 		},
 		"serverInfo": map[string]any{
 			"name":    serverName,
