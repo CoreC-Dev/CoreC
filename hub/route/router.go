@@ -52,6 +52,8 @@ func router(ctx context.Context, secret string, allowedOrigins []string, rateLim
 
 		r.Get("/configs", getConfigs)
 		r.Get("/configs/raw", getConfigsRaw)
+		// Secret-free projection: structure without credentials, safe to hand to a model.
+		r.Get("/configs/projection", getConfigProjection)
 		r.Put("/configs", updateConfigs)
 		r.Patch("/configs", patchConfigs)
 		r.Post("/configs/validate", validateConfigs)

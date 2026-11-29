@@ -1,6 +1,6 @@
 ---
 title: 配置管理
-description: CoreC 配置管理 API，包含获取配置概要（GET /configs）、配置原文（GET /configs/raw）、dry-run 校验（POST /configs/validate）、全量重载配置（PUT /configs）、增量更新配置（PATCH /configs）、配置变更审计（GET /configs/audit）与服务端配置备份/恢复（/configs/backups）。
+description: CoreC 配置管理 API，包含获取配置概要（GET /configs）、配置脱敏投影（GET /configs/projection）、配置原文（GET /configs/raw）、dry-run 校验（POST /configs/validate）、全量重载配置（PUT /configs）、增量更新配置（PATCH /configs）、配置变更审计（GET /configs/audit）与服务端配置备份/恢复（/configs/backups）。
 ---
 
 # 配置管理
@@ -72,6 +72,85 @@ GET /configs
 curl http://localhost:9090/configs \
   -H "Authorization: Bearer corec-secret-token"
 ```
+
+---
+
+## 获取配置脱敏投影
+
+`GET /configs/projection` 返回**结构完整、凭据脱敏**的配置视图。与两个既有端点的分工：
+
+| 端点 | 内容 |
+|:---|:---|
+| `GET /configs` | 概要：全局设置 + 驱动/传输/规则的数量与名称 |
+| `GET /configs/projection` | 结构：驱动 `settings`、标签、传输参数、规则表达式与变换全覆盖，凭据替换为占位符 |
+| `GET /configs/raw` | 原文：YAML 全文，凭据明文 |
+
+### 请求
+
+```http
+GET /configs/projection?scope=drivers&name=plc1
+```
+
+| 参数 | 说明 |
+|:---|:---|
+| `scope` | `all`（默认）、`global`、`drivers`、`transports`、`rules` |
+| `name` | 对 `drivers`/`transports`/`rules` 按实体名精确过滤；`global` 不受影响 |
+
+### 响应
+
+`200 OK`
+
+```json
+{
+  "schema_version": "1",
+  "captured_at": "2026-11-29T05:00:00Z",
+  "config_digest": "sha256:9f2c...",
+  "scope": "drivers",
+  "redacted": ["drivers[plc1].settings.password"],
+  "drivers": [
+    {
+      "name": "plc1",
+      "type": "modbus",
+      "settings": { "address": "192.168.1.10:502", "password": "<secret:set>" },
+      "tags": [
+        { "name": "temp", "address": "40001", "type": "float32", "protect": "read-only" }
+      ]
+    }
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+|:---|:---|:---|
+| `schema_version` | string | 投影结构版本；字段增删改时递增 |
+| `captured_at` | RFC 3339 | 生成时间（UTC） |
+| `config_digest` | string | 完整配置（含凭据）的 SHA-256，用于判断两次读取是否同一份配置；不含任何值 |
+| `scope` | string | 本次返回的范围 |
+| `redacted` | string[] | 被替换的字段路径 |
+| `global.log_level` / `log_format` | string | 日志设置 |
+| `global.node` | object | `id`、`role`（拓扑发现配置） |
+| `global.api` | object | `listen`、`secret_set`（布尔）、`allowed_origins`、`tls_enabled` |
+| `global.engine` | object | `data_bus_size`、`workers`、`default_tag_interval`、`stale_threshold`、`write_retry_count` |
+| `drivers[]` | array | `name`、`type`、`settings`（脱敏）、`tags[]`（`name`/`address`/`type`/`group`/`interval`/`scale`/`offset`/`deadband`/`protect`） |
+| `transports[]` | array | `name`、`type`、`settings`（脱敏）、`batch_size`、`flush_interval`、`retry_count`、`fallback` |
+| `rules[]` | array | `name`、`match`、`action`、`target`、`targets`、`priority`、`continue`、`transform`（`expression`、`tag_rename`） |
+
+### 脱敏规则
+
+- 类型化字段：`global.api.secret` 只输出 `secret_set` 布尔，路径始终记入 `redacted`。
+- `settings` 自由映射：键名（不区分大小写）包含 `password`、`passwd`、`secret`、`token`、`credential`、`api-key`、`apikey`、`api_key`、`private-key`、`client-key`、`access-key`、`auth`、`bearer`、`hmac`、`cookie` 的条目，在**任意嵌套层级**都替换为占位符：值非空为 `<secret:set>`，空或缺失为 `<secret:unset>`。
+- 非密钥字段原样保留，保留字段为显式白名单；配置新增字段在加入投影与本节之前不可见。
+
+::: warning 投影不是"可以随意外发"的同义词
+该端点不返回凭据值，但仍包含网络地址、点位地址、规则表达式等现场信息。是否离开本机、发给谁，由调用方自行决定。
+:::
+
+### 错误
+
+| 状态 | 含义 |
+|:---|:---|
+| `400` | `scope` 不在允许值内 |
+| `503` | 无活动配置（同 `GET /configs`） |
 
 ---
 
