@@ -1,53 +1,217 @@
 {
   "comment": "Generated from toolDefs() by cmd/corec-mcp/tools_manifest_test.go; do not edit by hand. Rewrite with: go test ./cmd/corec-mcp -run TestToolsManifest -update",
+  "contract_version": "1",
+  "contract_sha256": "sha256:ec5acddd6cb54f3cb5a003e1d69f360a02f3b94d889cef17aec56421d0cb04f2",
   "tools": [
     {
       "name": "ack_alert",
-      "write": true
+      "write": true,
+      "description": "Acknowledge an active alert by key (the key is returned by list_alerts). Acknowledgement does not clear it; only silence for the active window does.",
+      "input_schema": {
+        "properties": {
+          "key": {
+            "description": "alert key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      }
     },
     {
       "name": "driver_status",
-      "write": false
+      "write": false,
+      "description": "Report one driver's status: connection state, last read/error, tag count and error/reconnect counters.",
+      "input_schema": {
+        "properties": {
+          "name": {
+            "description": "driver name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      }
     },
     {
       "name": "get_configs",
-      "write": false
+      "write": false,
+      "description": "Read the running configuration as a secret-free projection (GET /configs/projection): global settings, drivers, transports and rules with structure intact, while every credential is replaced by a placeholder and named in redacted. Applying a change is not exposed here.",
+      "input_schema": {
+        "properties": {
+          "name": {
+            "description": "optional: restrict drivers, transports or rules to one entity name",
+            "type": "string"
+          },
+          "scope": {
+            "description": "optional: all (default), global, drivers, transports, or rules",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
     },
     {
       "name": "list_alerts",
-      "write": false
+      "write": false,
+      "description": "List active alerts with their key, message, occurrence count and acknowledgement state, optionally filtered by driver.",
+      "input_schema": {
+        "properties": {
+          "driver": {
+            "description": "optional driver name to filter by",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
     },
     {
       "name": "list_drivers",
-      "write": false
+      "write": false,
+      "description": "List every configured southbound driver with its type, connection state and tag count.",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      }
     },
     {
       "name": "list_paused_drivers",
-      "write": false
+      "write": false,
+      "description": "List drivers whose collection is currently paused.",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      }
     },
     {
       "name": "list_tags",
-      "write": false
+      "write": false,
+      "description": "List the latest collected values (value, type, quality, timestamp) of configured points, optionally filtered by driver or tag name substring.",
+      "input_schema": {
+        "properties": {
+          "driver": {
+            "description": "optional driver name to filter by",
+            "type": "string"
+          },
+          "tag": {
+            "description": "optional tag name substring to filter by",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
     },
     {
       "name": "pause_driver",
-      "write": true
+      "write": true,
+      "description": "Pause a driver's collection. The connection is kept; no data points are produced until resumed.",
+      "input_schema": {
+        "properties": {
+          "name": {
+            "description": "driver name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      }
     },
     {
       "name": "read_tag",
-      "write": false
+      "write": false,
+      "description": "Return the latest cached value of one point on one driver.",
+      "input_schema": {
+        "properties": {
+          "driver": {
+            "description": "driver name",
+            "type": "string"
+          },
+          "tag": {
+            "description": "tag (point) name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "driver",
+          "tag"
+        ],
+        "type": "object"
+      }
     },
     {
       "name": "resume_driver",
-      "write": true
+      "write": true,
+      "description": "Resume a paused driver's collection.",
+      "input_schema": {
+        "properties": {
+          "name": {
+            "description": "driver name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      }
     },
     {
       "name": "validate_configs",
-      "write": false
+      "write": false,
+      "description": "Dry-run a candidate configuration against CoreC's validator without applying it (POST /configs/validate). Reports valid/invalid plus the server's own error message.",
+      "input_schema": {
+        "properties": {
+          "payload": {
+            "description": "full configuration as YAML text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "payload"
+        ],
+        "type": "object"
+      }
     },
     {
       "name": "write_tag",
-      "write": true
+      "write": true,
+      "description": "Write a value to a point. The engine enforces per-tag write protection and device write pacing: a read-only point, or a write inside the pacing window, is refused with the reason rather than queued.",
+      "input_schema": {
+        "properties": {
+          "driver": {
+            "description": "driver name",
+            "type": "string"
+          },
+          "raw": {
+            "description": "optional: skip scale/offset inversion and write the raw device value",
+            "type": "boolean"
+          },
+          "tag": {
+            "description": "tag (point) name",
+            "type": "string"
+          },
+          "type": {
+            "description": "data type: bool, int8, int16, int32, int64, uint8, uint16, uint32, uint64, float32, float64, string, bytes",
+            "type": "string"
+          },
+          "value": {
+            "description": "value to write, matching the declared type"
+          }
+        },
+        "required": [
+          "driver",
+          "tag",
+          "type",
+          "value"
+        ],
+        "type": "object"
+      }
     }
   ]
 }

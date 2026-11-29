@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // check-tools-parity.mjs — the one place that compares the two tool surfaces.
 //
-// corec-mcp (Go) and the dashboard's AI assistant (TypeScript) are two clients of
-// the same REST control plane. Each can only see its own repository, so neither
-// can notice the other renaming a verb: cmd/corec-mcp/tools_manifest.json is
-// generated from Go, and the dashboard's tools.test.ts asserts its own list.
-// This script reads both and fails when they disagree.
+// corec-mcp (Go) publishes cmd/corec-mcp/tools_manifest.json, generated from
+// toolDefs(). The dashboard's AI assistant (TypeScript) vendors that file at
+// src/features/assistant/tools.contract.json and builds its tool list from it.
+// Each repository can only see its own checkout, so this script is what notices
+// a stale vendored copy.
 //
 // Usage:
 //   node scripts/check-tools-parity.mjs                       # sibling checkout
@@ -27,7 +27,7 @@ const manifestPath = join(corecRoot, 'cmd/corec-mcp/tools_manifest.json')
 const dashboardRoot = process.env.COREC_DASHBOARD_DIR
   ? resolve(process.env.COREC_DASHBOARD_DIR)
   : resolve(corecRoot, '../CoreC-Dashboard')
-const dashboardTools = join(dashboardRoot, 'src/features/assistant/tools.ts')
+const dashboardContract = join(dashboardRoot, 'src/features/assistant/tools.contract.json')
 
 // explicitlyAsked is true when the caller named a directory via COREC_DASHBOARD_DIR
 // rather than relying on the sibling checkout being present. With it set, a
@@ -53,91 +53,75 @@ function unavailable(why) {
 // The manifest lives in THIS repo; its absence is exit 2. --skip-if-missing
 // covers the sibling checkout only, never this file.
 if (!existsSync(manifestPath)) {
-  console.error(`  \u274c tools parity: ${manifestPath} is missing from this checkout`)
+  console.error(`  ❌ tools parity: ${manifestPath} is missing from this checkout`)
   console.error('     generate it with: go test ./cmd/corec-mcp -run TestToolsManifest -update')
   process.exit(2)
 }
-if (!existsSync(dashboardTools)) {
-  unavailable(`${dashboardTools} missing — the CoreC-Dashboard checkout is incomplete or absent`)
+if (!existsSync(dashboardContract)) {
+  unavailable(
+    `${dashboardContract} missing — run the dashboard's scripts/sync-tools-contract.mjs (or its CoreC checkout is absent)`,
+  )
 }
 
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-const mcp = new Set(manifest.tools.map((t) => t.name))
-const mcpWrites = new Set(manifest.tools.filter((t) => t.write).map((t) => t.name))
+const contract = JSON.parse(readFileSync(dashboardContract, 'utf8'))
 
-// Read the dashboard's tool names and their class without importing TypeScript:
-// the literals below are the shape tools.ts uses, and a parse failure is itself a
-// failure (a silent empty set would make the check vacuously pass).
-const ts = readFileSync(dashboardTools, 'utf8')
-const nameRe = /name:\s*'([a-z_]+)'/g
-const ui = new Set()
-for (const m of ts.matchAll(nameRe)) ui.add(m[1])
-
-// toolClass: 'write' appears once per write tool, after its name; slice the
-// function body per tool by splitting on the name marker and take the first class.
-const uiWrites = new Set()
-const blocks = ts.split(/(?=name:\s*'[a-z_]+')/)
-for (const b of blocks) {
-  const nm = b.match(/name:\s*'([a-z_]+)'/)
-  if (!nm) continue
-  if (/toolClass:\s*'write'/.test(b)) uiWrites.add(nm[1])
+// canonical() makes structural equality independent of key order, so a
+// re-serialised copy is not reported as drift.
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value && typeof value === 'object') {
+    const out = {}
+    for (const k of Object.keys(value).sort()) out[k] = canonical(value[k])
+    return out
+  }
+  return value
 }
-
-if (ui.size === 0) {
-  console.error('  ❌ tools parity: parsed zero dashboard tools — the regex no longer matches tools.ts')
-  process.exit(1)
-}
-
-// uiOnly registers dashboard-only tools that have no MCP counterpart.
-const uiOnly = new Set()
-
-// coveredBy registers MCP verbs the dashboard folds into an existing tool:
-// read_tag is covered by list_tags(tag=).
-const coveredBy = { read_tag: 'list_tags' }
 
 const problems = []
 
-for (const n of mcp) {
-  if (ui.has(n)) continue
-  const via = coveredBy[n]
-  if (via && ui.has(via)) continue
+if (manifest.contract_version !== contract.contract_version) {
   problems.push(
-    via
-      ? `${n}: covered only if '${via}' exposes the same arguments — check its schema`
-      : `${n}: in corec-mcp but the dashboard does not offer it`,
+    `contract_version: CoreC ${manifest.contract_version}, dashboard ${contract.contract_version}`,
   )
 }
-for (const n of ui) {
-  if (!mcp.has(n) && !uiOnly.has(n)) {
-    problems.push(`${n}: offered by the dashboard but not in corec-mcp (and not on the uiOnly allowlist)`)
+if (manifest.contract_sha256 !== contract.contract_sha256) {
+  problems.push(
+    `contract_sha256: CoreC ${manifest.contract_sha256}, dashboard ${contract.contract_sha256}`,
+  )
+}
+
+const mcp = new Map(manifest.tools.map((t) => [t.name, t]))
+const ui = new Map(contract.tools.map((t) => [t.name, t]))
+
+for (const name of mcp.keys()) {
+  if (!ui.has(name)) problems.push(`${name}: in corec-mcp but absent from the dashboard contract`)
+}
+for (const name of ui.keys()) {
+  if (!mcp.has(name)) problems.push(`${name}: in the dashboard contract but absent from corec-mcp`)
+}
+
+for (const [name, m] of mcp) {
+  const u = ui.get(name)
+  if (!u) continue
+  if (m.write !== u.write) {
+    problems.push(`${name}: class differs (corec-mcp write=${m.write}, dashboard write=${u.write})`)
   }
-}
-for (const n of uiWrites) {
-  if (!mcpWrites.has(n)) problems.push(`${n}: a write verb in the dashboard but read-only/absent in corec-mcp`)
-}
-for (const n of mcpWrites) {
-  if (ui.has(n) && !uiWrites.has(n)) problems.push(`${n}: a write verb in corec-mcp but read-class in the dashboard`)
+  if (JSON.stringify(canonical(m.input_schema)) !== JSON.stringify(canonical(u.input_schema))) {
+    problems.push(`${name}: argument schema differs — fix both sides in the same change`)
+  }
+  if (m.description !== u.description) {
+    problems.push(`${name}: description differs — the contract is the source, re-vendor it`)
+  }
 }
 
 if (problems.length > 0) {
   console.error(`  ❌ tools parity: ${problems.length} difference(s)`)
   for (const p of problems) console.error(`     - ${p}`)
-  console.error('     Fix both sides (and tools_manifest.json) in the same change.')
+  console.error('     Fix both sides (and cmd/corec-mcp/tools_manifest.json) in the same change.')
   process.exit(1)
 }
 
-const exact = [...ui].filter((n) => mcp.has(n)).sort()
-const extra = [...ui].filter((n) => !mcp.has(n)).sort()
-const folded = [...mcp].filter((n) => !ui.has(n) && coveredBy[n]).sort()
 console.log(
-  `  ✅ tools parity: ${mcp.size} MCP tools, ${ui.size} dashboard tools, ` +
-    `${exact.length} shared` +
-    (folded.length ? `, ${folded.map((n) => `${n}->${coveredBy[n]}`).join(', ')}` : '') +
-    (extra.length ? `, dashboard-only: ${extra.join(', ')}` : ''),
+  `  ✅ tools parity: ${mcp.size} tools, contract ${manifest.contract_sha256.slice(0, 19)}…`,
 )
-// exact + folded must be all of MCP: if a name were neither shared nor folded,
-// the problems list above would already have failed the run.
-if (exact.length + folded.length !== mcp.size) {
-  console.error('  ❌ tools parity: summary arithmetic is inconsistent')
-  process.exit(1)
-}

@@ -21,6 +21,9 @@ type toolDef struct {
 }
 
 func obj(props map[string]any, required []string) map[string]any {
+	if props == nil {
+		props = map[string]any{}
+	}
 	m := map[string]any{"type": "object", "properties": props}
 	if len(required) > 0 {
 		m["required"] = required
@@ -74,7 +77,11 @@ func (s *server) toolDefs() []map[string]any {
 			// Config verbs are read-only: get_configs and validate_configs;
 			// applying changes is not exposed.
 			name:        "get_configs",
-			description: "Read the running configuration as YAML text (GET /configs/raw). Read-only: applying a change is not exposed here.",
+			description: "Read the running configuration as a secret-free projection (GET /configs/projection): global settings, drivers, transports and rules with structure intact, while every credential is replaced by a placeholder and named in redacted. Applying a change is not exposed here.",
+			schema: obj(map[string]any{
+				"scope": strProp("optional: all (default), global, drivers, transports, or rules"),
+				"name":  strProp("optional: restrict drivers, transports or rules to one entity name"),
+			}, nil),
 		},
 		{
 			name:        "validate_configs",
@@ -240,9 +247,16 @@ func (s *server) callTool(name string, args map[string]any) (string, bool) {
 func (s *server) callConfig(name string, args map[string]any) (string, bool) {
 	switch name {
 	case "get_configs":
-		// /configs/raw answers YAML. The JSON client would return it as a
-		// quoted blob with the newlines escaped, so fetch it as text.
-		return s.getRaw("/configs/raw", "application/yaml")
+		// The projection is JSON: structure without secrets. /configs/raw
+		// (plaintext credentials) is deliberately not reachable from here.
+		path := "/configs/projection?scope=all"
+		if scope := argStr(args, "scope"); scope != "" {
+			path = "/configs/projection?scope=" + url.QueryEscape(scope)
+		}
+		if name := argStr(args, "name"); name != "" {
+			path += "&name=" + url.QueryEscape(name)
+		}
+		return s.get(path)
 	case "validate_configs":
 		payload := argStr(args, "payload")
 		if payload == "" {
@@ -293,17 +307,6 @@ func (s *server) get(path string) (string, bool) {
 	if err != nil {
 		return err.Error(), true
 	}
-	return s.do(req)
-}
-
-// getRaw is get() with an Accept header; /configs/raw content-negotiates,
-// so ask for application/yaml explicitly.
-func (s *server) getRaw(path, accept string) (string, bool) {
-	req, err := http.NewRequest(http.MethodGet, s.base+path, http.NoBody)
-	if err != nil {
-		return err.Error(), true
-	}
-	req.Header.Set("Accept", accept)
 	return s.do(req)
 }
 

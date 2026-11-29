@@ -51,8 +51,10 @@ go build -o corec-mcp ./cmd/corec-mcp
 | `read_tag` | `GET /tags?driver=<d>&tag=<t>`（REST 侧 `tag` 为子串过滤，工具内再精确匹配） | 精确读一个点的最新缓存值 |
 | `list_alerts` | `GET /alerts` | 活动告警及确认状态 |
 | `list_paused_drivers` | `GET /drivers/paused` | 当前被暂停采集的驱动 |
-| `get_configs` | `GET /configs/raw` | 运行中配置的 YAML 原文；**只读**，应用变更不是工具 |
+| `get_configs` | `GET /configs/projection?scope=&name=` | 配置的脱敏投影：驱动/传输/规则结构与标签保留，凭据替换为占位符并在 `redacted` 列出路径；`/configs/raw`（明文凭据）不对智能体开放 |
 | `validate_configs` | `POST /configs/validate` | dry-run 校验候选配置，返回 valid/invalid 与引擎原话；不改任何状态 |
+
+`get_configs` 的 `scope` 可选 `all`（默认）、`global`、`drivers`、`transports`、`rules`；`name` 把驱动/传输/规则收窄到单个实体名。投影里的 `config_digest` 是对完整配置（含凭据）的哈希，可用来判断两次读取是否对应同一份配置，而不会暴露值。
 
 写类工具（**仅** `-allow-write` 时可见；不开时连工具 definition 都不下发，智能体无法知道它们存在）：
 

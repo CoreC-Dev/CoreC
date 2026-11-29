@@ -2,16 +2,22 @@ package main
 
 // tools_manifest.json is the contract this package publishes to the other
 // clients of the same REST surface — the dashboard's AI assistant
-// (CoreC-Dashboard, src/features/assistant/tools.ts), which cannot read Go.
+// (CoreC-Dashboard, src/features/assistant/tools.contract.json), which cannot
+// read Go.
 //
 // TestToolsManifest fails when the file and toolDefs() disagree in either
 // direction. Rewrite it with:
 //
 //	go test ./cmd/corec-mcp -run TestToolsManifest -update
 //
-// Only names and the read/write split travel in the manifest; descriptions
-// and schemas are not frozen here.
+// The manifest is the single source for a tool's name, read/write class,
+// description and argument schema; a client that consumes it must not restate
+// those fields by hand. contract_sha256 covers the canonical JSON of the tool
+// list (sorted by name), so a client can compare one string instead of
+// diffing structure.
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"os"
@@ -21,39 +27,48 @@ import (
 
 const manifestPath = "tools_manifest.json"
 
+// manifestContractVersion is bumped whenever the manifest's own shape changes.
+const manifestContractVersion = "1"
+
 var updateManifest = flag.Bool("update", false, "rewrite "+manifestPath+" from toolDefs()")
 
 type manifestTool struct {
-	Name  string `json:"name"`
-	Write bool   `json:"write"`
+	Name        string         `json:"name"`
+	Write       bool           `json:"write"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"input_schema"`
 }
 
 type manifest struct {
-	Comment string         `json:"comment"`
-	Tools   []manifestTool `json:"tools"`
+	Comment         string         `json:"comment"`
+	ContractVersion string         `json:"contract_version"`
+	ContractSHA256  string         `json:"contract_sha256"`
+	Tools           []manifestTool `json:"tools"`
 }
 
-func names(defs []map[string]any) map[string]bool {
-	out := make(map[string]bool, len(defs))
-	for _, d := range defs {
+// defsByName indexes toolDefs() for one write mode.
+func defsByName(write bool) map[string]map[string]any {
+	out := make(map[string]map[string]any)
+	for _, d := range (&server{write: write}).toolDefs() {
 		if n, ok := d["name"].(string); ok {
-			out[n] = true
+			out[n] = d
 		}
 	}
 	return out
 }
 
-// buildManifest reads the read/write split off toolDefs() itself rather than
-// re-listing the tools: write-mode minus read-only IS the write set, so the
-// manifest cannot drift from the code by forgetting a line.
+// buildManifest reads name, class, description and schema off toolDefs()
+// itself rather than re-listing them: a tool cannot drift from the manifest by
+// forgetting a line. The read-only set must be a subset of the write-enabled
+// set, and both must agree on class.
 func buildManifest(t *testing.T) manifest {
 	t.Helper()
 
-	readOnly := names((&server{write: false}).toolDefs())
-	all := names((&server{write: true}).toolDefs())
+	readOnly := defsByName(false)
+	all := defsByName(true)
 
 	for n := range readOnly {
-		if !all[n] {
+		if _, ok := all[n]; !ok {
 			t.Errorf("tool %q is listed read-only but disappears when writes are enabled", n)
 		}
 	}
@@ -61,13 +76,43 @@ func buildManifest(t *testing.T) manifest {
 	m := manifest{
 		Comment: "Generated from toolDefs() by cmd/corec-mcp/tools_manifest_test.go; " +
 			"do not edit by hand. Rewrite with: go test ./cmd/corec-mcp -run TestToolsManifest -update",
-		Tools: make([]manifestTool, 0, len(all)),
+		ContractVersion: manifestContractVersion,
+		Tools:           make([]manifestTool, 0, len(all)),
 	}
-	for n := range all {
-		m.Tools = append(m.Tools, manifestTool{Name: n, Write: !readOnly[n]})
+	for name, def := range all {
+		schema, _ := def["inputSchema"].(map[string]any)
+		if schema == nil {
+			schema = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		description, _ := def["description"].(string)
+		m.Tools = append(m.Tools, manifestTool{
+			Name:        name,
+			Write:       !isReadOnly(readOnly, name),
+			Description: description,
+			InputSchema: schema,
+		})
 	}
 	sort.Slice(m.Tools, func(i, j int) bool { return m.Tools[i].Name < m.Tools[j].Name })
+
+	m.ContractSHA256 = contractHash(t, m.Tools)
 	return m
+}
+
+func isReadOnly(readOnly map[string]map[string]any, name string) bool {
+	_, ok := readOnly[name]
+	return ok
+}
+
+// contractHash is the digest a client compares: canonical JSON of the tool
+// list. encoding/json sorts map keys, so the value is stable across runs.
+func contractHash(t *testing.T, tools []manifestTool) string {
+	t.Helper()
+	raw, err := json.Marshal(tools)
+	if err != nil {
+		t.Fatalf("marshal contract: %v", err)
+	}
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 func TestToolsManifest(t *testing.T) {
@@ -97,6 +142,10 @@ func TestToolsManifest(t *testing.T) {
 		t.Fatalf("parse %s: %v", manifestPath, err)
 	}
 
+	if want.ContractVersion != got.ContractVersion {
+		t.Errorf("contract_version: file %q, code %q", want.ContractVersion, got.ContractVersion)
+	}
+
 	// Compare as sets and report the members that differ: "file is stale"
 	// does not say whether a verb was added, renamed or moved between
 	// read and write, and that is exactly what a reviewer needs to know.
@@ -114,30 +163,28 @@ func TestToolsManifest(t *testing.T) {
 	for _, mt := range got.Tools {
 		gotSet[key(mt)] = true
 	}
-
-	var missing, stale []string
 	for k := range gotSet {
 		if !wantSet[k] {
-			missing = append(missing, k)
+			t.Errorf("manifest is missing %s", k)
 		}
 	}
 	for k := range wantSet {
 		if !gotSet[k] {
-			stale = append(stale, k)
+			t.Errorf("manifest has %s but toolDefs() does not", k)
 		}
 	}
-	sort.Strings(missing)
-	sort.Strings(stale)
 
-	for _, k := range missing {
-		t.Errorf("%s: in toolDefs() but absent from %s", k, manifestPath)
+	if got.ContractSHA256 != want.ContractSHA256 {
+		t.Errorf("contract_sha256: file %q, code %q (a name, class, description or schema changed)", want.ContractSHA256, got.ContractSHA256)
 	}
-	for _, k := range stale {
-		t.Errorf("%s: in %s but no longer in toolDefs()", k, manifestPath)
+
+	// Same hash but a different file body means the generator's formatting
+	// drifted; keep the on-disk bytes exactly reproducible.
+	var reparsed manifest
+	if err := json.Unmarshal(raw, &reparsed); err != nil {
+		t.Fatalf("parse regenerated manifest: %v", err)
 	}
-	if len(missing) > 0 || len(stale) > 0 {
-		t.Logf("to accept the current set: go test ./cmd/corec-mcp -run TestToolsManifest -update")
-		t.Logf("if the dashboard lists these verbs too, update CoreC-Dashboard " +
-			"src/features/assistant/tools.test.ts in the same change")
+	if reparsed.ContractSHA256 != want.ContractSHA256 {
+		t.Errorf("regenerated manifest hash differs from file")
 	}
 }

@@ -233,16 +233,16 @@ func TestReadTagNarrowsSubstringMatches(t *testing.T) {
 	}
 }
 
-// get_configs must ask for YAML, not JSON: the control plane content-negotiates
-// on /configs/raw, and a JSON answer is the config wrapped in a quoted string
-// with its newlines escaped -- unreadable to a model and useless to
-// validate_configs without a decode step on the caller's side.
-func TestGetConfigsAsksForYAML(t *testing.T) {
-	var gotAccept, gotPath string
+// get_configs reads the secret-free projection, never /configs/raw: handing a
+// model a document with plaintext credentials is exactly what the projection
+// endpoint exists to prevent.
+func TestGetConfigsUsesProjection(t *testing.T) {
+	var gotQuery, gotPath, gotAccept string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAccept = r.Header.Get("Accept")
 		gotPath = r.URL.Path
-		_, _ = w.Write([]byte("global:\n  engine:\n    workers: 4\n"))
+		gotQuery = r.URL.RawQuery
+		gotAccept = r.Header.Get("Accept")
+		_, _ = w.Write([]byte(`{"schema_version":"1","global":{"api":{"secret_set":true}}}`))
 	}))
 	t.Cleanup(srv.Close)
 
@@ -251,14 +251,42 @@ func TestGetConfigsAsksForYAML(t *testing.T) {
 	if isErr {
 		t.Fatalf("get_configs failed: %s", text)
 	}
-	if gotPath != "/configs/raw" {
-		t.Errorf("path = %q, want /configs/raw", gotPath)
+	if gotPath != "/configs/projection" {
+		t.Errorf("path = %q, want /configs/projection", gotPath)
 	}
-	if gotAccept != "application/yaml" {
-		t.Errorf("Accept = %q, want application/yaml", gotAccept)
+	if gotQuery != "scope=all" {
+		t.Errorf("query = %q, want scope=all", gotQuery)
 	}
-	if !strings.Contains(text, "workers: 4") {
-		t.Errorf("YAML did not come through as text: %q", text)
+	if strings.Contains(gotPath, "raw") {
+		t.Errorf("get_configs must not read the raw endpoint, got %q", gotPath)
+	}
+	if gotAccept == "application/yaml" {
+		t.Error("projection is JSON; a YAML Accept header is wrong")
+	}
+	if !strings.Contains(text, "secret_set") {
+		t.Errorf("projection body did not come through: %q", text)
+	}
+}
+
+// scope and name narrow the projection before it reaches the model, so a
+// single-driver question does not need the whole installation.
+func TestGetConfigsForwardsScopeAndName(t *testing.T) {
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		_, _ = w.Write([]byte(`{"drivers":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	s := &server{base: srv.URL, secret: "sekrit", client: srv.Client()}
+	if _, isErr := s.callTool("get_configs", map[string]any{"scope": "drivers", "name": "plc 1"}); isErr {
+		t.Fatal("get_configs failed")
+	}
+	if !strings.Contains(gotQuery, "scope=drivers") {
+		t.Errorf("scope not forwarded: %q", gotQuery)
+	}
+	if !strings.Contains(gotQuery, "name=plc+1") {
+		t.Errorf("name not escaped/forwarded: %q", gotQuery)
 	}
 }
 
