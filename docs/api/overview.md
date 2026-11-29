@@ -150,7 +150,8 @@ API 内置 CORS 中间件，用于支持浏览器端仪表盘跨域访问。行�
 | `GET` | `/write/history` | 是 | 查询写入审计历史（最近 1000 条写记录，含成功与失败，新→旧） |
 | `GET` | `/rules` | 是 | 列出所有规则统计 |
 | `PATCH` | `/rules/disable` | 是 | 启用/禁用指定规则（按 name 推荐，index 向后兼容） |
-| `POST` | `/rules/preview` | 是 | 规则试算——离线验证 match 表达式（不影响生产规则集） |
+| `POST` | `/rules/preview` | 是 |
+| `POST` | `/rules/preview/batch` | 是 | 单条表达式对最多 20 个样本逐项试算，返回实际结果与期望值比对 | 规则试算——离线验证 match 表达式（不影响生产规则集） |
 | `DELETE` | `/rules/{name}` | 是 | 删除单条规则（按 name）——同上走完整安全链 |
 | `GET` | `/alerts` | 是 | 查询活动规则告警 + 有界生命周期历史（详见 [告警 API](alerts.md)） |
 | `POST` | `/alerts/ack` | 是 | 确认（Acknowledge）一条活动告警（详见 [告警 API](alerts.md)） |

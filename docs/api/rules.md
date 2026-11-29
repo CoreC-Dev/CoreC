@@ -318,3 +318,52 @@ curl -X POST http://localhost:9090/rules/preview \
   -d '{"match": "value > 95 && value in 0..200", "point": {"driver": "plc1", "group": "safety", "tag": "temperature", "value": 96.5, "type": "float64", "quality": 0}}'
 # → {"matched": true} 后再写入配置并 PUT /configs
 ```
+
+## 批量试算 — `POST /rules/preview/batch`
+
+单条表达式对多个样本逐项求值。与 `POST /rules/preview` 一样在隔离引擎里运行，**不触碰活动规则集**；区别是一次提交多组样本，并可按样本给出期望值，用于核对边界条件。
+
+### 请求
+
+```json
+{
+  "match": "value > 90",
+  "cases": [
+    { "point": { "driver": "plc1", "tag": "temp", "value": 95 }, "expected": true },
+    { "point": { "driver": "plc1", "tag": "temp", "value": 20 }, "expected": true },
+    { "point": { "driver": "plc1", "tag": "temp", "value": 20 } }
+  ]
+}
+```
+
+| 字段 | 说明 |
+|:---|:---|
+| `match` | 待验证的表达式，必填 |
+| `cases` | 样本列表，1~20 条；`expected` 可选，给出时期望值参与比对 |
+
+### 响应
+
+```json
+{
+  "results": [
+    { "index": 0, "matched": true,  "expected": true, "ok": true },
+    { "index": 1, "matched": false, "expected": true, "ok": false },
+    { "index": 2, "matched": false, "ok": true }
+  ],
+  "errors": 0
+}
+```
+
+| 字段 | 说明 |
+|:---|:---|
+| `results[].matched` | 该样本的实际求值结果 |
+| `results[].ok` | 有 `expected` 时是否一致；无 `expected` 时为 `true` |
+| `results[].error` | 该样本的求值错误（例如类型不匹配） |
+| `errors` | 求值失败的样本数 |
+| `compile_error` | 仅当**所有**样本以同一条错误失败时给出，此时错误来自表达式本身 |
+
+`cases` 为空、超过 20 条、`match` 为空 → `400`；引擎未实现试算能力 → `501`。
+
+::: tip 判定是后端算的
+`matched` 由隔离引擎实际求值得出，不由调用方声明。批量结果为**单条表达式对单个样本**的结论，不等同于完整规则链或物理动作仿真。
+:::

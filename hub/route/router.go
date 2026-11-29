@@ -103,6 +103,8 @@ func router(ctx context.Context, secret string, allowedOrigins []string, rateLim
 		r.Get("/rules", getRules)
 		r.Patch("/rules/disable", disableRule)
 		r.Post("/rules/preview", previewRule)
+		// Batch preview: one expression against up to 20 samples, per-case verdicts.
+		r.Post("/rules/preview/batch", previewRuleBatch)
 		r.Delete("/rules/{name}", deleteResourceRule)
 
 		// Alerts: active state + bounded history + ack + lifecycle stream.
