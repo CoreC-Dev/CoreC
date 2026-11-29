@@ -154,6 +154,7 @@ API 内置 CORS 中间件，用于支持浏览器端仪表盘跨域访问。行�
 | `DELETE` | `/rules/{name}` | 是 | 删除单条规则（按 name）——同上走完整安全链 |
 | `GET` | `/alerts` | 是 | 查询活动规则告警 + 有界生命周期历史（详见 [告警 API](alerts.md)） |
 | `POST` | `/alerts/ack` | 是 | 确认（Acknowledge）一条活动告警（详见 [告警 API](alerts.md)） |
+| `GET` | `/diagnostics/snapshot` | 是 | 聚合的诊断证据包（状态/调度/点位/告警/死信/写历史），支持时间窗口与条数上限 |
 | `GET` | `/stats` | 是 | 获取引擎运行统计 |
 | `GET` | `/metrics` | 是 | Prometheus 文本格式指标 |
 | `GET` | `/debug/pprof/*` | 是 | pprof 性能分析端点（可配置关闭或独立端口） |

@@ -1,7 +1,7 @@
 {
   "comment": "Generated from toolDefs() by cmd/corec-mcp/tools_manifest_test.go; do not edit by hand. Rewrite with: go test ./cmd/corec-mcp -run TestToolsManifest -update",
   "contract_version": "1",
-  "contract_sha256": "sha256:ec5acddd6cb54f3cb5a003e1d69f360a02f3b94d889cef17aec56421d0cb04f2",
+  "contract_sha256": "sha256:271a2ccf24497ee7e0df8a8b0a3efc5953352531231d4e9c021e7d05d1b5c870",
   "tools": [
     {
       "name": "ack_alert",
@@ -17,6 +17,44 @@
         "required": [
           "key"
         ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "diagnostics_snapshot",
+      "write": false,
+      "description": "Collect a bounded evidence bundle for one driver, transport or tag: statuses, scheduler health, latest values, alerts, dead letters and write history, with an optional time window and per-kind limit.",
+      "input_schema": {
+        "properties": {
+          "driver": {
+            "description": "optional driver name",
+            "type": "string"
+          },
+          "include": {
+            "description": "optional comma list: driver_status,transport_status,engine_stats,scheduler_health,tag_value,alerts,dead_letters,write_history",
+            "type": "string"
+          },
+          "limit": {
+            "description": "optional per-kind cap (default 50, max 200)",
+            "type": "integer"
+          },
+          "since": {
+            "description": "optional RFC 3339 start of the observation window",
+            "type": "string"
+          },
+          "tag": {
+            "description": "optional tag name",
+            "type": "string"
+          },
+          "transport": {
+            "description": "optional transport name",
+            "type": "string"
+          },
+          "until": {
+            "description": "optional RFC 3339 end of the observation window",
+            "type": "string"
+          }
+        },
         "type": "object"
       }
     },
@@ -38,6 +76,28 @@
       }
     },
     {
+      "name": "failed_writes",
+      "write": false,
+      "description": "List write commands that failed after all retries (dead letters), optionally filtered by driver, tag or source (engine or ingress).",
+      "input_schema": {
+        "properties": {
+          "driver": {
+            "description": "optional driver name to filter by",
+            "type": "string"
+          },
+          "source": {
+            "description": "optional: engine (default) or ingress",
+            "type": "string"
+          },
+          "tag": {
+            "description": "optional tag name to filter by",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
       "name": "get_configs",
       "write": false,
       "description": "Read the running configuration as a secret-free projection (GET /configs/projection): global settings, drivers, transports and rules with structure intact, while every credential is replaced by a placeholder and named in redacted. Applying a change is not exposed here.",
@@ -52,6 +112,15 @@
             "type": "string"
           }
         },
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_stats",
+      "write": false,
+      "description": "Engine-wide counters: status, uptime, driver/transport/rule counts, read/publish/error/drop totals and points per second.",
+      "input_schema": {
+        "properties": {},
         "type": "object"
       }
     },
@@ -88,6 +157,15 @@
       }
     },
     {
+      "name": "list_rules",
+      "write": false,
+      "description": "List configured rules with their match expression, action, priority, enabled state and hit/miss counters.",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
       "name": "list_tags",
       "write": false,
       "description": "List the latest collected values (value, type, quality, timestamp) of configured points, optionally filtered by driver or tag name substring.",
@@ -102,6 +180,15 @@
             "type": "string"
           }
         },
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_transports",
+      "write": false,
+      "description": "List every configured northbound transport with its type, connection state, publish/failure counters and queue depth.",
+      "input_schema": {
+        "properties": {},
         "type": "object"
       }
     },
@@ -152,6 +239,23 @@
         "properties": {
           "name": {
             "description": "driver name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "transport_status",
+      "write": false,
+      "description": "Report one transport's status: connection state, published/failed counts, queue depth, dropped commands and last publish time.",
+      "input_schema": {
+        "properties": {
+          "name": {
+            "description": "transport name",
             "type": "string"
           }
         },

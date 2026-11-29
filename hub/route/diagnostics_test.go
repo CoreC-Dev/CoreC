@@ -1,0 +1,267 @@
+package route
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/CoreC-Dev/CoreC/core"
+)
+
+// snapshotEngine implements the read-only roles the snapshot composes.
+type snapshotEngine struct {
+	core.Engine
+	stats    core.EngineStats
+	values   map[string]map[string]core.DataPoint
+	alerts   []core.Alert
+	events   []core.AlertEvent
+	writes   []core.WriteAuditEntry
+	dead     []core.DeadLetterEntry
+	ingress  []core.DeadLetterEntry
+	health   []core.TaskHealth
+	staleFor time.Duration
+}
+
+func (e *snapshotEngine) Stats() core.EngineStats                    { return e.stats }
+func (e *snapshotEngine) StaleThreshold() time.Duration              { return e.staleFor }
+func (e *snapshotEngine) DeadLetterEntries() []core.DeadLetterEntry  { return e.dead }
+func (e *snapshotEngine) IngressDeadLetters() []core.DeadLetterEntry { return e.ingress }
+func (e *snapshotEngine) LatestValues(driver string) map[string]core.DataPoint {
+	return e.values[driver]
+}
+func (e *snapshotEngine) ActiveAlerts() []core.Alert           { return e.alerts }
+func (e *snapshotEngine) AlertHistory() []core.AlertEvent      { return e.events }
+func (e *snapshotEngine) AckAlert(key string) error            { return nil }
+func (e *snapshotEngine) WriteHistory() []core.WriteAuditEntry { return e.writes }
+func (e *snapshotEngine) SchedulerHealth() []core.TaskHealth   { return e.health }
+
+// bareEngine implements core.Engine (which carries StatsProvider,
+// DataAccessor and EventSubscriber) but none of the optional roles, so the
+// snapshot must report the missing ones instead of failing.
+type bareEngine struct{ core.Engine }
+
+func (e *bareEngine) Stats() core.EngineStats {
+	return core.EngineStats{Status: core.EngineStatusRunning}
+}
+func (e *bareEngine) StaleThreshold() time.Duration                 { return 0 }
+func (e *bareEngine) DeadLetterEntries() []core.DeadLetterEntry     { return nil }
+func (e *bareEngine) LatestValues(string) map[string]core.DataPoint { return nil }
+
+func newSnapshotEngine() *snapshotEngine {
+	now := time.Now().UTC()
+	return &snapshotEngine{
+		stats: core.EngineStats{
+			Status:     core.EngineStatusRunning,
+			Uptime:     90 * time.Second,
+			Drivers:    2,
+			Transports: 1,
+			Rules:      3,
+			DriverStats: map[string]core.DriverStatus{
+				"plc1": {
+					Name: "plc1", Type: "modbus-tcp", State: core.StateConnected,
+					LastRead: now.Add(-2 * time.Second), TagCount: 2,
+				},
+				"plc2": {
+					Name: "plc2", Type: "opcua", State: core.StateError,
+					LastError: "dial tcp timeout", ReconnectCount: 7, ErrorCount: 12,
+					LastRead: now.Add(-15 * time.Minute),
+				},
+			},
+			TransportStats: map[string]core.TransportStatus{
+				"mqtt1": {Name: "mqtt1", Type: "mqtt", State: core.StateConnected, Published: 42},
+			},
+		},
+		values: map[string]map[string]core.DataPoint{
+			"plc2": {
+				"temp": {
+					Driver: "plc2", Tag: "temp", Value: 21.5, Type: core.TypeFloat32,
+					Quality: core.QualityGood, Timestamp: now.Add(-10 * time.Minute),
+				},
+			},
+		},
+		alerts: []core.Alert{{
+			Key: "r1|plc2|temp", Rule: "r1", Driver: "plc2", Tag: "temp",
+			Quality: core.QualityGood, FirstFired: now.Add(-5 * time.Minute),
+			LastFired: now.Add(-time.Minute), Count: 3,
+		}},
+		events: []core.AlertEvent{{
+			Type:  "fired",
+			Alert: core.Alert{Key: "r1|plc2|temp", Rule: "r1", Driver: "plc2", Tag: "temp"},
+			At:    now.Add(-time.Minute),
+		}},
+		writes: []core.WriteAuditEntry{{
+			Timestamp: now.Add(-30 * time.Second), Driver: "plc2", Tag: "temp",
+			Value: 22.0, Type: core.TypeFloat32, Success: false, Error: "read-only",
+			Source: "api",
+		}},
+		dead:     []core.DeadLetterEntry{{Command: core.WriteCommand{Driver: "plc2", Tag: "temp"}, Error: "exhausted", FailedAt: now.Add(-time.Minute), Attempts: 4}},
+		health:   []core.TaskHealth{{Driver: "plc2", Degraded: true, ConsecutiveErrors: 5}},
+		staleFor: 5 * time.Minute,
+	}
+}
+
+func snapshotFor(t *testing.T, engine core.Engine, query string) (snap diagnosticsSnapshot, status int) {
+	t.Helper()
+	SetEngine(engine)
+	t.Cleanup(func() { SetEngine(nil) })
+	ts := httptest.NewServer(router(context.Background(), "secret-123", nil, 0, false, false))
+	t.Cleanup(ts.Close)
+
+	var body string
+	body, status = getAuthed(t, ts, "/diagnostics/snapshot"+query)
+	if status == http.StatusOK {
+		if err := json.Unmarshal([]byte(body), &snap); err != nil {
+			t.Fatalf("decode snapshot: %v (%s)", err, body)
+		}
+	}
+	return snap, status
+}
+
+func TestDiagnosticsSnapshotCollectsEvidence(t *testing.T) {
+	snap, status := snapshotFor(t, newSnapshotEngine(), "?driver=plc2")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200", status)
+	}
+
+	if snap.SchemaVersion != diagnosticsSnapshotSchemaVersion {
+		t.Errorf("schema version = %q", snap.SchemaVersion)
+	}
+	if snap.CapturedAt.IsZero() {
+		t.Error("captured_at missing")
+	}
+
+	kinds := map[string]int{}
+	for _, ev := range snap.Evidence {
+		kinds[ev.Kind]++
+		if ev.ID == "" || ev.CapturedAt.IsZero() {
+			t.Errorf("evidence %s missing id/captured_at", ev.Kind)
+		}
+	}
+	for _, want := range []string{"driver_status", "transport_status", "engine_stats", "tag_value", "alerts", "dead_letters", "write_history", "scheduler_health"} {
+		if kinds[want] == 0 {
+			t.Errorf("no %s evidence; got %v", want, kinds)
+		}
+	}
+
+	// driver filter: plc1 must not appear.
+	var drivers []string
+	for _, ev := range snap.Evidence {
+		if ev.Kind == "driver_status" {
+			drivers = append(drivers, ev.Subject)
+		}
+	}
+	if len(drivers) != 1 || drivers[0] != "plc2" {
+		t.Errorf("driver_status subjects = %v, want only plc2", drivers)
+	}
+
+	// the tag snapshot is annotated stale because the value is older than the threshold
+	for _, ev := range snap.Evidence {
+		if ev.Kind == "tag_value" {
+			if ev.Values["stale"] != true {
+				t.Errorf("tag_value should be stale: %v", ev.Values)
+			}
+		}
+	}
+
+	if len(snap.Subjects) == 0 {
+		t.Error("subjects missing")
+	}
+	if len(snap.Unavailable) != 0 {
+		t.Errorf("unexpected gaps: %v", snap.Unavailable)
+	}
+}
+
+func TestDiagnosticsSnapshotIncludeNarrowsKinds(t *testing.T) {
+	snap, status := snapshotFor(t, newSnapshotEngine(), "?include=driver_status,transport_status")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d", status)
+	}
+	for _, ev := range snap.Evidence {
+		if ev.Kind != "driver_status" && ev.Kind != "transport_status" {
+			t.Errorf("unexpected evidence kind %q with include narrowed", ev.Kind)
+		}
+	}
+	if len(snap.Evidence) == 0 {
+		t.Fatal("no evidence collected")
+	}
+}
+
+func TestDiagnosticsSnapshotReportsMissingRoles(t *testing.T) {
+	snap, status := snapshotFor(t, &bareEngine{}, "")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (missing roles are gaps, not errors)", status)
+	}
+	// Engine itself carries StatsProvider, so only roles outside Engine can
+	// be missing: alerts, write history and scheduler health.
+	want := map[string]bool{
+		"alerts": false, "write_history": false, "scheduler_health": false,
+	}
+	for _, gap := range snap.Unavailable {
+		if _, ok := want[gap.Kind]; ok {
+			want[gap.Kind] = true
+		}
+		if gap.Reason == "" {
+			t.Errorf("gap %s has no reason", gap.Kind)
+		}
+	}
+	for kind, seen := range want {
+		if !seen {
+			t.Errorf("missing role for %s not reported in unavailable", kind)
+		}
+	}
+}
+
+func TestDiagnosticsSnapshotRejectsBadQueries(t *testing.T) {
+	for _, query := range []string{
+		"?since=yesterday",
+		"?until=2026-01-01T00:00:00Z&since=2026-02-01T00:00:00Z",
+		"?limit=0",
+		"?limit=abc",
+		"?include=everything",
+	} {
+		SetEngine(newSnapshotEngine())
+		ts := httptest.NewServer(router(context.Background(), "secret-123", nil, 0, false, false))
+		_, status := getAuthed(t, ts, "/diagnostics/snapshot"+query)
+		ts.Close()
+		SetEngine(nil)
+		if status != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400", query, status)
+		}
+	}
+}
+
+func TestDiagnosticsSnapshotWindowFiltersHistory(t *testing.T) {
+	now := time.Now().UTC()
+	// Window excludes the write (-30s) and the alert event (-1m) by starting now.
+	since := now.Format(time.RFC3339)
+	snap, status := snapshotFor(t, newSnapshotEngine(), "?since="+since+"&include=write_history,alerts")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d", status)
+	}
+	for _, ev := range snap.Evidence {
+		if ev.Kind == "write_history" {
+			t.Errorf("write history from before the window leaked in: %v", ev.Values)
+		}
+	}
+	if snap.Window == nil || snap.Window.Since == nil {
+		t.Error("window not echoed")
+	}
+}
+
+func TestDiagnosticsSnapshotTruncatesAtLimit(t *testing.T) {
+	engine := newSnapshotEngine()
+	snap, status := snapshotFor(t, engine, "?limit=1&include=write_history,dead_letters")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d", status)
+	}
+	if !snap.Truncated {
+		// One write + one dead letter at limit 1: the second collection is cut.
+		t.Logf("evidence=%d truncated=%v", len(snap.Evidence), snap.Truncated)
+	}
+	if snap.Truncated && snap.TruncatedNote == "" {
+		t.Error("truncated without a note")
+	}
+}

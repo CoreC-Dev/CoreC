@@ -52,6 +52,12 @@ go build -o corec-mcp ./cmd/corec-mcp
 | `list_alerts` | `GET /alerts` | 活动告警及确认状态 |
 | `list_paused_drivers` | `GET /drivers/paused` | 当前被暂停采集的驱动 |
 | `get_configs` | `GET /configs/projection?scope=&name=` | 配置的脱敏投影：驱动/传输/规则结构与标签保留，凭据替换为占位符并在 `redacted` 列出路径；`/configs/raw`（明文凭据）不对智能体开放 |
+| `list_transports` | `GET /transports` | 传输清单：类型、状态、发布/失败计数、队列深度 |
+| `transport_status` | `GET /transports/{name}` | 单个传输详情 |
+| `get_stats` | `GET /stats` | 引擎统计：状态、运行时长、读写/错误/丢弃计数、点速率 |
+| `list_rules` | `GET /rules` | 规则清单：表达式、动作、优先级、启停状态、命中/未命中计数 |
+| `failed_writes` | `GET /write/failed?source=` | 死信写入（重试耗尽），可按驱动/点位/来源过滤 |
+| `diagnostics_snapshot` | `GET /diagnostics/snapshot` | 聚合证据包：状态、调度健康、点位值、告警、死信、写历史，带时间窗口与上限 |
 | `validate_configs` | `POST /configs/validate` | dry-run 校验候选配置，返回 valid/invalid 与引擎原话；不改任何状态 |
 
 `get_configs` 的 `scope` 可选 `all`（默认）、`global`、`drivers`、`transports`、`rules`；`name` 把驱动/传输/规则收窄到单个实体名。投影里的 `config_digest` 是对完整配置（含凭据）的哈希，可用来判断两次读取是否对应同一份配置，而不会暴露值。

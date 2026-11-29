@@ -284,3 +284,61 @@ watch -n 1 'curl -s http://localhost:9090/stats \
   -H "Authorization: Bearer corec-secret-token" \
   | jq ".total_dropped"'
 ```
+
+## 诊断快照 — `GET /diagnostics/snapshot`
+
+把引擎已有的只读状态聚合成**一个有界、可引用**的证据包：驱动/传输状态、调度健康、点位最新值、告警、死信与写入历史。每条证据带 `id`，调用方引用该 `id` 即可回溯到具体来源。
+
+### 请求
+
+```http
+GET /diagnostics/snapshot?driver=plc2&since=2026-11-29T04:00:00Z&include=driver_status,alerts,write_history&limit=20
+```
+
+| 参数 | 说明 |
+|:---|:---|
+| `driver` / `transport` / `tag` | 收窄到单个实体；`tag` 精确匹配 |
+| `since` / `until` | RFC 3339 观察窗口，只影响带时间戳的证据（告警历史、死信、写入历史） |
+| `include` | 逗号分隔的证据类型，默认全部：`engine_stats`、`driver_status`、`transport_status`、`scheduler_health`、`tag_value`、`alerts`、`dead_letters`、`write_history` |
+| `limit` | 每类历史证据的条数上限，默认 50，超过 200 按 200 处理 |
+
+### 响应
+
+`200 OK`
+
+```json
+{
+  "schema_version": "1",
+  "captured_at": "2026-11-29T05:00:00Z",
+  "window": { "since": "2026-11-29T04:00:00Z" },
+  "subjects": [{ "kind": "driver", "name": "plc2", "state": "error" }],
+  "evidence": [
+    {
+      "id": "ev-1",
+      "kind": "driver_status",
+      "subject": "plc2",
+      "captured_at": "2026-11-29T05:00:00Z",
+      "values": { "state": "error", "last_error": "dial tcp timeout", "error_count": 12 }
+    }
+  ],
+  "unavailable": [{ "kind": "alerts", "reason": "engine does not implement AlertProvider" }],
+  "truncated": false
+}
+```
+
+| 字段 | 说明 |
+|:---|:---|
+| `captured_at` | 快照生成时刻（UTC）；同一快照内所有 `evidence[].captured_at` 相同 |
+| `window` | 请求给出的观察窗口，未给则省略 |
+| `subjects` | 本次涉及的实体（驱动/传输/点位），供 UI 与模型对齐主体 |
+| `evidence[]` | 证据条目：`id`、`kind`、`subject`、`values` |
+| `unavailable[]` | **未能收集**的证据及原因。缺失是显式事实，不是空数组 |
+| `truncated` / `truncated_note` | 触达条数上限时为 `true`，并说明裁掉了什么 |
+
+### 边界行为
+
+- 证据总数上限 400 条；超限时 `truncated=true`，先保留状态类证据，再保留历史类。
+- 引擎未实现的可选角色（如告警、写入审计、调度健康）写入 `unavailable`，请求仍返回 `200`。
+- 时间格式非法、`until` 早于 `since`、`limit` 非正整数、`include` 含未知类型 → `400`。
+- 快照不返回任何配置凭据；需要配置结构请用 `GET /configs/projection`。
+

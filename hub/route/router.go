@@ -112,6 +112,8 @@ func router(ctx context.Context, secret string, allowedOrigins []string, rateLim
 		r.Get("/alerts/stream", streamAlerts)
 
 		r.Get("/stats", getStats)
+		// Bounded, secret-free evidence bundle for client-side diagnosis.
+		r.Get("/diagnostics/snapshot", getDiagnosticsSnapshot)
 		r.Get("/memory", getMemory)
 
 		r.Get("/logs", getLogs)

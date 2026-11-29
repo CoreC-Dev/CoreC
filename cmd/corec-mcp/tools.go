@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -81,6 +82,45 @@ func (s *server) toolDefs() []map[string]any {
 			schema: obj(map[string]any{
 				"scope": strProp("optional: all (default), global, drivers, transports, or rules"),
 				"name":  strProp("optional: restrict drivers, transports or rules to one entity name"),
+			}, nil),
+		},
+		{
+			name:        "list_transports",
+			description: "List every configured northbound transport with its type, connection state, publish/failure counters and queue depth.",
+		},
+		{
+			name:        "transport_status",
+			description: "Report one transport's status: connection state, published/failed counts, queue depth, dropped commands and last publish time.",
+			schema:      obj(map[string]any{"name": strProp("transport name")}, []string{"name"}),
+		},
+		{
+			name:        "get_stats",
+			description: "Engine-wide counters: status, uptime, driver/transport/rule counts, read/publish/error/drop totals and points per second.",
+		},
+		{
+			name:        "list_rules",
+			description: "List configured rules with their match expression, action, priority, enabled state and hit/miss counters.",
+		},
+		{
+			name:        "failed_writes",
+			description: "List write commands that failed after all retries (dead letters), optionally filtered by driver, tag or source (engine or ingress).",
+			schema: obj(map[string]any{
+				"driver": strProp("optional driver name to filter by"),
+				"tag":    strProp("optional tag name to filter by"),
+				"source": strProp("optional: engine (default) or ingress"),
+			}, nil),
+		},
+		{
+			name:        "diagnostics_snapshot",
+			description: "Collect a bounded evidence bundle for one driver, transport or tag: statuses, scheduler health, latest values, alerts, dead letters and write history, with an optional time window and per-kind limit.",
+			schema: obj(map[string]any{
+				"driver":    strProp("optional driver name"),
+				"transport": strProp("optional transport name"),
+				"tag":       strProp("optional tag name"),
+				"since":     strProp("optional RFC 3339 start of the observation window"),
+				"until":     strProp("optional RFC 3339 end of the observation window"),
+				"include":   strProp("optional comma list: driver_status,transport_status,engine_stats,scheduler_health,tag_value,alerts,dead_letters,write_history"),
+				"limit":     map[string]any{"type": "integer", "description": "optional per-kind cap (default 50, max 200)"},
 			}, nil),
 		},
 		{
@@ -184,6 +224,8 @@ func (s *server) handleToolCall(req rpcRequest) any {
 
 func (s *server) callTool(name string, args map[string]any) (string, bool) {
 	switch name {
+	case "list_transports", "transport_status", "get_stats", "list_rules", "failed_writes", "diagnostics_snapshot":
+		return s.callEvidence(name, args)
 	case "list_drivers":
 		return s.get("/drivers")
 	case "driver_status":
@@ -241,6 +283,45 @@ func (s *server) callTool(name string, args map[string]any) (string, bool) {
 	return "unknown tool " + name, true
 }
 
+// callEvidence answers the read-only evidence verbs: transport, rule and
+// statistic listings plus the bounded diagnostics bundle.
+func (s *server) callEvidence(name string, args map[string]any) (string, bool) {
+	switch name {
+	case "list_transports":
+		return s.get("/transports")
+	case "transport_status":
+		name := argStr(args, "name")
+		if name == "" {
+			return "transport_status requires a non-empty name", true
+		}
+		return s.get("/transports/" + url.PathEscape(name))
+	case "get_stats":
+		return s.get("/stats")
+	case "list_rules":
+		return s.get("/rules")
+	case "failed_writes":
+		q := url.Values{}
+		for _, key := range []string{"driver", "tag", "source"} {
+			if v := argStr(args, key); v != "" {
+				q.Set(key, v)
+			}
+		}
+		return s.get("/write/failed" + withQuery(q))
+	case "diagnostics_snapshot":
+		q := url.Values{}
+		for _, key := range []string{"driver", "transport", "tag", "since", "until", "include"} {
+			if v := argStr(args, key); v != "" {
+				q.Set(key, v)
+			}
+		}
+		if limit := argInt(args, "limit"); limit > 0 {
+			q.Set("limit", strconv.Itoa(limit))
+		}
+		return s.get("/diagnostics/snapshot" + withQuery(q))
+	}
+	return "unknown tool " + name, true
+}
+
 // callConfig answers the config-inspection verbs: read the running config as
 // YAML, or dry-run a candidate through the server's validator. Applying
 // changes is not exposed.
@@ -276,6 +357,25 @@ func (s *server) callConfig(name string, args map[string]any) (string, bool) {
 		return text, bad
 	}
 	return "unknown tool " + name, true
+}
+
+// argInt reads an integer argument. JSON numbers decode as float64, so a
+// caller that passes 50 arrives as 50.0.
+func argInt(args map[string]any, key string) int {
+	switch v := args[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0
+		}
+		return int(n)
+	default:
+		return 0
+	}
 }
 
 func argStr(args map[string]any, key string) string {

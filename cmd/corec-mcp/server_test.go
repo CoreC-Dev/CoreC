@@ -290,6 +290,56 @@ func TestGetConfigsForwardsScopeAndName(t *testing.T) {
 	}
 }
 
+// The evidence reads map straight onto their REST routes; the query each one
+// builds is the contract a model relies on to narrow a diagnosis.
+func TestEvidenceToolsForwardQueries(t *testing.T) {
+	cases := []struct {
+		tool  string
+		args  map[string]any
+		path  string
+		query string
+	}{
+		{"list_transports", nil, "/transports", ""},
+		{"transport_status", map[string]any{"name": "mqtt1"}, "/transports/mqtt1", ""},
+		{"get_stats", nil, "/stats", ""},
+		{"list_rules", nil, "/rules", ""},
+		{"failed_writes", map[string]any{"driver": "plc1", "tag": "temp", "source": "ingress"}, "/write/failed", "driver=plc1&source=ingress&tag=temp"},
+		{"diagnostics_snapshot", map[string]any{"driver": "plc2", "include": "driver_status,alerts", "limit": 5}, "/diagnostics/snapshot", "driver=plc2&include=driver_status%2Calerts&limit=5"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.tool, func(t *testing.T) {
+			var gotPath, gotQuery string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.Path
+				gotQuery = r.URL.RawQuery
+				_, _ = w.Write([]byte(`{ok:true}`))
+			}))
+			defer srv.Close()
+
+			s := &server{base: srv.URL, secret: "sekrit", client: srv.Client()}
+			if _, isErr := s.callTool(tc.tool, tc.args); isErr {
+				t.Fatalf("%s failed", tc.tool)
+			}
+			if gotPath != tc.path {
+				t.Errorf("path = %q, want %q", gotPath, tc.path)
+			}
+			if gotQuery != tc.query {
+				t.Errorf("query = %q, want %q", gotQuery, tc.query)
+			}
+		})
+	}
+}
+
+func TestEvidenceToolsRefuseMissingNames(t *testing.T) {
+	for _, tool := range []string{"transport_status"} {
+		s := &server{base: "http://127.0.0.1:1", secret: "s", client: http.DefaultClient}
+		text, isErr := s.callTool(tool, map[string]any{"name": "  "})
+		if !isErr {
+			t.Errorf("%s accepted an empty name: %s", tool, text)
+		}
+	}
+}
+
 // validate_configs posts the candidate under "payload" -- the field
 // POST /configs/validate decodes -- and must not be callable with an empty one,
 // which the server would reject as a malformed request rather than an invalid
