@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -203,6 +204,44 @@ func toolNames(t *testing.T, defs []map[string]any) map[string]bool {
 		out[name] = true
 	}
 	return out
+}
+
+func TestMCPIntegerTokensSurviveReadAndWrite(t *testing.T) {
+	for _, token := range []string{"9007199254740993", "-9007199254740993", "9223372036854775807", "-9223372036854775808", "18446744073709551615"} {
+		t.Run(token, func(t *testing.T) {
+			posted := make(chan string, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer fixture-secret" {
+					t.Error("missing auth")
+				}
+				if r.Method == http.MethodPost {
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+					}
+					posted <- string(body)
+					_, _ = w.Write([]byte(`{}`))
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"tags":{"counter":{"driver":"plc","type":"uint64","value":%s},"counter_other":{"value":1}}}`, token)
+			}))
+			defer srv.Close()
+			s := &server{base: srv.URL, secret: "fixture-secret", client: srv.Client(), write: true}
+			text, bad := s.callTool("read_tag", map[string]any{"driver": "plc", "tag": "counter"})
+			if bad || !strings.Contains(text, `"value":`+token) || strings.Contains(text, "counter_other") {
+				t.Fatalf("read lost exact token: %s", text)
+			}
+			request := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write_tag","arguments":{"driver":"plc","tag":"counter","type":"uint64","value":%s}}}`, token)
+			reply := s.handleLine([]byte(request))
+			if response, ok := reply.(rpcResponse); !ok || response.Error != nil {
+				t.Fatalf("call failed: %+v", reply)
+			}
+			body := <-posted
+			if !strings.Contains(body, `"value":`+token) {
+				t.Fatalf("write lost exact token: %s", body)
+			}
+		})
+	}
 }
 
 // TestReadTagNarrowsSubstringMatches: REST matches ?tag= as a substring, so a

@@ -24,6 +24,9 @@ func (m *ruleBatchMock) PreviewRule(_ string, point core.DataPoint) (bool, error
 	if m.broken {
 		return false, errors.New("unexpected token at position 4")
 	}
+	if _, ok := point.Value.(string); ok {
+		return false, errors.New("cannot compare string with number")
+	}
 	if n, ok := point.Value.(float64); ok {
 		if n == 42 {
 			return false, errors.New("cannot compare string with number")
@@ -31,6 +34,17 @@ func (m *ruleBatchMock) PreviewRule(_ string, point core.DataPoint) (bool, error
 		return n > 90, nil
 	}
 	return false, nil
+}
+
+func (m *ruleBatchMock) PreviewRuleBatch(match string, points []core.DataPoint) ([]core.RulePreviewCaseResult, error) {
+	if m.broken {
+		return nil, errors.New("unexpected token at position 4")
+	}
+	results := make([]core.RulePreviewCaseResult, len(points))
+	for i := range points {
+		results[i].Matched, results[i].Err = m.PreviewRule(match, points[i])
+	}
+	return results, nil
 }
 
 func batchServer(t *testing.T, engine core.Engine) *httptest.Server {
@@ -96,10 +110,35 @@ func TestPreviewRuleBatchReportsCompileErrorOnce(t *testing.T) {
 		t.Fatalf("status = %d", status)
 	}
 	if out.CompileError == "" {
-		t.Fatal("identical errors across all cases should surface as compile_error")
+		t.Fatal("compile failure should be reported once at the batch level")
 	}
-	if out.Errors != 2 {
-		t.Errorf("errors = %d, want 2", out.Errors)
+	if out.Errors != 2 || len(out.Results) != 2 {
+		t.Errorf("compile failure result = errors:%d cases:%d, want two unavailable case results", out.Errors, len(out.Results))
+	}
+	for i, result := range out.Results {
+		if result.Error != "" {
+			t.Errorf("compile error repeated in case %d: %q", i, result.Error)
+		}
+	}
+}
+
+func TestPreviewRuleBatchDoesNotMisclassifyRepeatedEvaluationErrors(t *testing.T) {
+	ts := batchServer(t, &ruleBatchMock{})
+	body := `{"match":"value > 90","cases":[
+		{"point":{"driver":"d","tag":"a","type":"string","value":"alpha"}},
+		{"point":{"driver":"d","tag":"b","type":"string","value":"beta"}}
+	]}`
+	out, status := postBatch(t, ts, body)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d", status)
+	}
+	if out.CompileError != "" || out.Errors != 2 || len(out.Results) != 2 {
+		t.Fatalf("same evaluation error was misclassified: %+v", out)
+	}
+	for i, result := range out.Results {
+		if result.Error == "" {
+			t.Errorf("case %d has no evaluation error", i)
+		}
 	}
 }
 

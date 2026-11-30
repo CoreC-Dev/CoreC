@@ -66,7 +66,7 @@ func (s *server) serve(in io.Reader, out io.Writer) error {
 			continue
 		}
 		if resp := s.handleLine(line); resp != nil {
-			if err := writeJSON(w, resp); err != nil {
+			if err := writeJSON(w, s.safeMCPResponse(resp)); err != nil {
 				return err
 			}
 		}

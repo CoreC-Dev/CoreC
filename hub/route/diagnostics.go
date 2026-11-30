@@ -3,7 +3,6 @@ package route
 import (
 	"net/http"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -25,14 +24,15 @@ const (
 // diagnosticsSnapshot is the bounded, secret-free evidence bundle a diagnosis
 // is built from. Every entry carries an id the reader can cite.
 type diagnosticsSnapshot struct {
-	SchemaVersion string             `json:"schema_version"`
-	CapturedAt    time.Time          `json:"captured_at"`
-	Window        *snapshotWindow    `json:"window,omitempty"`
-	Subjects      []snapshotSubject  `json:"subjects"`
-	Evidence      []snapshotEvidence `json:"evidence"`
-	Unavailable   []snapshotGap      `json:"unavailable"`
-	Truncated     bool               `json:"truncated"`
-	TruncatedNote string             `json:"truncated_note,omitempty"`
+	SchemaVersion    string             `json:"schema_version"`
+	CapturedAt       time.Time          `json:"captured_at"`
+	Window           *snapshotWindow    `json:"window,omitempty"`
+	Subjects         []snapshotSubject  `json:"subjects"`
+	Evidence         []snapshotEvidence `json:"evidence"`
+	Unavailable      []snapshotGap      `json:"unavailable"`
+	Truncated        bool               `json:"truncated"`
+	TruncatedNote    string             `json:"truncated_note,omitempty"`
+	TruncatedReasons []string           `json:"truncated_reasons,omitempty"`
 }
 
 type snapshotWindow struct {
@@ -83,8 +83,17 @@ var snapshotKinds = []string{
 	"scheduler_health",
 	"tag_value",
 	"alerts",
+	"rules",
 	"dead_letters",
 	"write_history",
+	"logs",
+	"latency",
+	"data_age",
+}
+
+var snapshotKindAliases = map[string]string{
+	"stats": "engine_stats",
+	"dlq":   "dead_letters",
 }
 
 // getDiagnosticsSnapshot serves GET /diagnostics/snapshot. It composes the
@@ -152,10 +161,11 @@ func parseSnapshotRequest(r *http.Request) (snapshotRequest, error) {
 			if kind == "" {
 				continue
 			}
-			if !knownSnapshotKind(kind) {
+			canonical, ok := canonicalSnapshotKind(kind)
+			if !ok {
 				return req, unknownSnapshotKindError(kind)
 			}
-			req.include[kind] = true
+			req.include[canonical] = true
 		}
 	} else {
 		for _, kind := range snapshotKinds {
@@ -174,49 +184,44 @@ func parseSnapshotTime(raw string) (*time.Time, error) {
 	return &utc, nil
 }
 
-func knownSnapshotKind(kind string) bool {
-	return slices.Contains(snapshotKinds, kind)
+func canonicalSnapshotKind(kind string) (string, bool) {
+	if canonical, ok := snapshotKindAliases[kind]; ok {
+		return canonical, true
+	}
+	if slices.Contains(snapshotKinds, kind) {
+		return kind, true
+	}
+	return "", false
 }
 
 // snapshotBuilder keeps the collection logic out of the handler and applies
 // the size bounds in one place.
 type snapshotBuilder struct {
-	req     snapshotRequest
-	snap    *diagnosticsSnapshot
-	added   int
-	dropped int
+	req    snapshotRequest
+	snap   *diagnosticsSnapshot
+	added  int
+	counts map[string]int
+	bytes  int
 }
 
 func (b *snapshotBuilder) collect() {
 	b.collectStatuses()
+	b.collectRules()
+	b.collectLatency()
+	b.collectDataAge()
+	b.collectLogs()
 	b.collectScheduler()
 	b.collectTagValues()
 	b.collectAlerts()
 	b.collectDeadLetters()
 	b.collectWriteHistory()
 
-	if b.dropped > 0 {
-		b.snap.Truncated = true
-		b.snap.TruncatedNote = "evidence capped at " + strconv.Itoa(maxSnapshotEvidence) +
-			" entries; narrow by driver, tag or window"
-	}
+	b.finishBounds()
 }
 
 // add appends one evidence entry within the limits, reporting whether it fit.
 func (b *snapshotBuilder) add(kind, subject string, values map[string]any) bool {
-	if b.added >= maxSnapshotEvidence {
-		b.dropped++
-		return false
-	}
-	b.added++
-	b.snap.Evidence = append(b.snap.Evidence, snapshotEvidence{
-		ID:         "ev-" + strconv.Itoa(b.added),
-		Kind:       kind,
-		Subject:    subject,
-		CapturedAt: b.snap.CapturedAt,
-		Values:     values,
-	})
-	return true
+	return b.addBounded(kind, subject, values)
 }
 
 func (b *snapshotBuilder) gap(kind, reason string) {
@@ -254,20 +259,18 @@ func (b *snapshotBuilder) collectStatuses() {
 					continue
 				}
 				d := stats.DriverStats[name]
-				b.snap.Subjects = append(b.snap.Subjects, snapshotSubject{
-					Kind: "driver", Name: d.Name, State: d.State.String(),
-				})
-				b.add("driver_status", d.Name, map[string]any{
+				if !b.add("driver_status", d.Name, map[string]any{
 					"type":            d.Type,
 					"state":           d.State.String(),
 					"last_read":       d.LastRead,
-					"last_error":      d.LastError,
+					"has_error":       d.LastError != "",
 					"tag_count":       d.TagCount,
 					"read_count":      d.ReadCount,
 					"error_count":     d.ErrorCount,
 					"reconnect_count": d.ReconnectCount,
-					"endpoint":        d.Endpoint,
-				})
+				}) {
+					break
+				}
 			}
 		} else {
 			b.gap("driver_status", "engine does not implement StatsProvider")
@@ -282,10 +285,7 @@ func (b *snapshotBuilder) collectStatuses() {
 					continue
 				}
 				t := stats.TransportStats[name]
-				b.snap.Subjects = append(b.snap.Subjects, snapshotSubject{
-					Kind: "transport", Name: t.Name, State: t.State.String(),
-				})
-				b.add("transport_status", t.Name, map[string]any{
+				if !b.add("transport_status", t.Name, map[string]any{
 					"type":             t.Type,
 					"state":            t.State.String(),
 					"published":        t.Published,
@@ -294,261 +294,14 @@ func (b *snapshotBuilder) collectStatuses() {
 					"last_publish":     t.LastPublish,
 					"queue_size":       t.QueueSize,
 					"dropped_commands": t.DroppedCommands,
-					"endpoint":         t.Endpoint,
-				})
+				}) {
+					break
+				}
 			}
 		} else {
 			b.gap("transport_status", "engine does not implement StatsProvider")
 		}
 	}
-}
-
-func (b *snapshotBuilder) collectScheduler() {
-	if !b.req.include["scheduler_health"] {
-		return
-	}
-	provider, ok := getEngine().(core.SchedulerHealthProvider)
-	if !ok {
-		b.gap("scheduler_health", "engine does not implement SchedulerHealthProvider")
-		return
-	}
-	for _, h := range provider.SchedulerHealth() {
-		if b.req.driver != "" && h.Driver != b.req.driver {
-			continue
-		}
-		b.add("scheduler_health", h.Driver, map[string]any{
-			"degraded":           h.Degraded,
-			"consecutive_errors": h.ConsecutiveErrors,
-			"overruns_total":     h.OverrunsTotal,
-			"heartbeats_total":   h.HeartbeatsTotal,
-			"trigger_skips":      h.TriggerSkipsTotal,
-		})
-	}
-}
-
-func (b *snapshotBuilder) collectTagValues() {
-	if !b.req.include["tag_value"] {
-		return
-	}
-	accessor, ok := getEngine().(core.DataAccessor)
-	if !ok {
-		b.gap("tag_value", "engine does not implement DataAccessor")
-		return
-	}
-	drivers := b.selectedDrivers()
-	if len(drivers) == 0 {
-		return
-	}
-	var staleAfter time.Duration
-	if sp, ok := getEngine().(core.StatsProvider); ok {
-		staleAfter = sp.StaleThreshold()
-	}
-	for _, driver := range drivers {
-		values := accessor.LatestValues(driver)
-		names := make([]string, 0, len(values))
-		for name := range values {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			if b.req.tag != "" && name != b.req.tag {
-				continue
-			}
-			dp := values[name]
-			point := map[string]any{
-				"value":     dp.Value,
-				"type":      dp.Type.String(),
-				"quality":   dp.Quality.String(),
-				"timestamp": dp.Timestamp,
-			}
-			if staleAfter > 0 && time.Since(dp.Timestamp) > staleAfter {
-				point["stale"] = true
-				point["age_sec"] = int64(time.Since(dp.Timestamp).Seconds())
-			}
-			b.snap.Subjects = append(b.snap.Subjects, snapshotSubject{
-				Kind: "tag", Name: driver + "/" + name,
-			})
-			if !b.add("tag_value", driver+"/"+name, point) {
-				return
-			}
-		}
-	}
-}
-
-func (b *snapshotBuilder) collectAlerts() {
-	if !b.req.include["alerts"] {
-		return
-	}
-	provider, ok := getEngine().(core.AlertProvider)
-	if !ok {
-		b.gap("alerts", "engine does not implement AlertProvider")
-		return
-	}
-	active := 0
-	activeAlerts := provider.ActiveAlerts()
-	for i := range activeAlerts {
-		a := &activeAlerts[i]
-		if b.req.driver != "" && a.Driver != b.req.driver {
-			continue
-		}
-		if b.req.tag != "" && a.Tag != b.req.tag {
-			continue
-		}
-		active++
-		b.add("alerts", a.Key, map[string]any{
-			"rule":        a.Rule,
-			"driver":      a.Driver,
-			"tag":         a.Tag,
-			"value":       a.Value,
-			"quality":     a.Quality.String(),
-			"first_fired": a.FirstFired,
-			"last_fired":  a.LastFired,
-			"count":       a.Count,
-			"acked":       a.Acked,
-			"active":      true,
-		})
-	}
-	// Bounded history: newest-first from the engine, then the request's window.
-	kept := 0
-	alertEvents := provider.AlertHistory()
-	for i := range alertEvents {
-		ev := &alertEvents[i]
-		if kept >= b.req.limit {
-			b.snap.Truncated = true
-			b.snap.TruncatedNote = "alert history capped at " + strconv.Itoa(b.req.limit) + " events"
-			break
-		}
-		if !b.inWindow(ev.At) {
-			continue
-		}
-		if b.req.driver != "" && ev.Alert.Driver != b.req.driver {
-			continue
-		}
-		if b.req.tag != "" && ev.Alert.Tag != b.req.tag {
-			continue
-		}
-		kept++
-		b.add("alerts", ev.Alert.Key, map[string]any{
-			"event":      string(ev.Type),
-			"rule":       ev.Alert.Rule,
-			"driver":     ev.Alert.Driver,
-			"tag":        ev.Alert.Tag,
-			"at":         ev.At,
-			"count":      ev.Alert.Count,
-			"acked":      ev.Alert.Acked,
-			"active":     false,
-			"active_now": active > 0,
-		})
-	}
-}
-
-func (b *snapshotBuilder) collectDeadLetters() {
-	if !b.req.include["dead_letters"] {
-		return
-	}
-	var entries []core.DeadLetterEntry
-	if sp, ok := getEngine().(core.StatsProvider); ok {
-		entries = append(entries, sp.DeadLetterEntries()...)
-	} else {
-		b.gap("dead_letters", "engine does not implement StatsProvider")
-		return
-	}
-	if ip, ok := getEngine().(core.IngressDeadLetterProvider); ok {
-		entries = append(entries, ip.IngressDeadLetters()...)
-	}
-	shown := 0
-	for i := range entries {
-		e := &entries[i]
-		if shown >= b.req.limit {
-			b.snap.Truncated = true
-			b.snap.TruncatedNote = "dead letters capped at " + strconv.Itoa(b.req.limit) + " entries"
-			break
-		}
-		if b.req.driver != "" && e.Command.Driver != b.req.driver {
-			continue
-		}
-		if b.req.tag != "" && e.Command.Tag != b.req.tag {
-			continue
-		}
-		if !b.inWindow(e.FailedAt) {
-			continue
-		}
-		shown++
-		b.add("dead_letters", e.Command.Driver+"/"+e.Command.Tag, map[string]any{
-			"driver":    e.Command.Driver,
-			"tag":       e.Command.Tag,
-			"value":     e.Command.Value,
-			"error":     e.Error,
-			"failed_at": e.FailedAt,
-			"attempts":  e.Attempts,
-			"transport": e.Transport,
-		})
-	}
-}
-
-func (b *snapshotBuilder) collectWriteHistory() {
-	if !b.req.include["write_history"] {
-		return
-	}
-	auditor, ok := getEngine().(core.WriteAuditor)
-	if !ok {
-		b.gap("write_history", "engine does not implement WriteAuditor")
-		return
-	}
-	shown := 0
-	history := auditor.WriteHistory()
-	for i := range history {
-		e := &history[i]
-		if shown >= b.req.limit {
-			b.snap.Truncated = true
-			b.snap.TruncatedNote = "write history capped at " + strconv.Itoa(b.req.limit) + " entries"
-			break
-		}
-		if b.req.driver != "" && e.Driver != b.req.driver {
-			continue
-		}
-		if b.req.tag != "" && e.Tag != b.req.tag {
-			continue
-		}
-		if !b.inWindow(e.Timestamp) {
-			continue
-		}
-		shown++
-		b.add("write_history", e.Driver+"/"+e.Tag, map[string]any{
-			"driver":    e.Driver,
-			"tag":       e.Tag,
-			"value":     e.Value,
-			"type":      e.Type.String(),
-			"success":   e.Success,
-			"error":     e.Error,
-			"timestamp": e.Timestamp,
-			"source":    e.Source,
-			"raw":       e.Raw,
-		})
-	}
-}
-
-// selectedDrivers returns the drivers to read tag values for: the requested
-// one, or every driver the engine reports.
-func (b *snapshotBuilder) selectedDrivers() []string {
-	if b.req.driver != "" {
-		return []string{b.req.driver}
-	}
-	sp, ok := getEngine().(core.StatsProvider)
-	if !ok {
-		return nil
-	}
-	return sortedKeys(sp.Stats().DriverStats)
-}
-
-func (b *snapshotBuilder) inWindow(at time.Time) bool {
-	if b.req.since != nil && at.Before(*b.req.since) {
-		return false
-	}
-	if b.req.until != nil && at.After(*b.req.until) {
-		return false
-	}
-	return true
 }
 
 type snapshotError string

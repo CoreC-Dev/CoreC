@@ -13,7 +13,9 @@ import (
 	"github.com/CoreC-Dev/CoreC/core"
 	"github.com/CoreC-Dev/CoreC/engine"
 	"github.com/CoreC-Dev/CoreC/hub"
+	"github.com/CoreC-Dev/CoreC/hub/route"
 	"github.com/CoreC-Dev/CoreC/log"
+	"github.com/CoreC-Dev/CoreC/transport/parser"
 
 	// Import all drivers and transports (init registration)
 	_ "github.com/CoreC-Dev/CoreC/driver/all"
@@ -102,6 +104,7 @@ func run() int {
 		)
 	})
 
+	route.SetIngestPreviewer(parser.Previewer{})
 	hub.Start(eng, cfg, configPath)
 
 	slog.Info("CoreC is running", "config", configPath)

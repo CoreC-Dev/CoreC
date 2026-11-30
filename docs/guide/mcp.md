@@ -9,9 +9,9 @@ outline: [2, 3]
 
 `corec-mcp` 是**独立可执行文件**，把运行中的 CoreC 实例按 [Model Context Protocol](https://modelcontextprotocol.io) 暴露给 AI 智能体（Claude Desktop、各类 IDE 编程助手、自建 agent）。智能体据此能"看懂现场"：列设备、查状态、读点位值、看告警；显式开启后可下发写入。
 
-`corec-mcp` **无状态、只做转发**：它不连接任何设备、不缓存任何点位、不持有调度状态， 每个工具调用就是一次带 API secret 的 HTTP 请求，语义与 REST 完全一致，因此**引擎侧已经生效的所有约束在这里一句不落地同样生效**：
+`corec-mcp` **无状态、只做转发**：它不连接任何设备、不缓存任何点位、不持有调度状态，每个工具调用就是一次带 API secret 的 HTTP 请求；引擎侧的写保护、限速和审计约束与 REST 一致，MCP 响应经安全出口净化：
 
-- 点位写保护（`protect: read-only` 被拒，错误原样返回）；
+- 点位写保护（`protect: read-only` 被拒，MCP 仅返回固定错误摘要）；
 - 指令限速（`write-min-interval` 撞窗返回 `429`，**不排队**）；
 - 审计留痕（每次写入照常进 `GET /write/history`）；
 - 缺 secret 拒绝启动（fail-closed）。
@@ -49,6 +49,7 @@ go build -o corec-mcp ./cmd/corec-mcp
 | `driver_status` | `GET /drivers/{name}` | 单个驱动状态（连接态、读取/错误/重连计数、点位数） |
 | `list_tags` | `GET /tags?driver=&tag=` | 点位最新值，可按驱动、标签名子串过滤 |
 | `read_tag` | `GET /tags?driver=<d>&tag=<t>`（REST 侧 `tag` 为子串过滤，工具内再精确匹配） | 精确读一个点的最新缓存值 |
+| `get_tags_catalog` | `GET /tags/catalog?driver=&limit=&cursor=` | 已配置点位目录：地址、类型、采集周期、变换与写保护；不含实时值、连接设置或凭据，按 `next_cursor` 翻页 |
 | `list_alerts` | `GET /alerts` | 活动告警及确认状态 |
 | `list_paused_drivers` | `GET /drivers/paused` | 当前被暂停采集的驱动 |
 | `get_configs` | `GET /configs/projection?scope=&name=` | 配置的脱敏投影：驱动/传输/规则结构与标签保留，凭据替换为占位符并在 `redacted` 列出路径；`/configs/raw`（明文凭据）不对智能体开放 |
@@ -57,10 +58,19 @@ go build -o corec-mcp ./cmd/corec-mcp
 | `get_stats` | `GET /stats` | 引擎统计：状态、运行时长、读写/错误/丢弃计数、点速率 |
 | `list_rules` | `GET /rules` | 规则清单：表达式、动作、优先级、启停状态、命中/未命中计数 |
 | `failed_writes` | `GET /write/failed?source=` | 死信写入（重试耗尽），可按驱动/点位/来源过滤 |
-| `diagnostics_snapshot` | `GET /diagnostics/snapshot` | 聚合证据包：状态、调度健康、点位值、告警、死信、写历史，带时间窗口与上限 |
-| `validate_configs` | `POST /configs/validate` | dry-run 校验候选配置，返回 valid/invalid 与引擎原话；不改任何状态 |
+| `diagnostics_snapshot` | `GET /diagnostics/snapshot` | 聚合证据包：状态、规则计数、调度、点位、告警、死信、写历史、延迟与数据年龄；`stats` / `dlq` 是别名，日志历史报告不可用 |
+| `validate_configs` | `POST /configs/validate` | dry-run 校验候选配置，返回 valid/invalid 与错误摘要；不改任何状态 |
+| `preview_rules_batch` | `POST /rules/preview/batch` | 单条表达式对多组样本隔离试算，逐项返回 `matched` / `ok` / `error`；不更改活动规则、不发布数据、不执行动作 |
 
 `get_configs` 的 `scope` 可选 `all`（默认）、`global`、`drivers`、`transports`、`rules`；`name` 把驱动/传输/规则收窄到单个实体名。投影里的 `config_digest` 是对完整配置（含凭据）的哈希，可用来判断两次读取是否对应同一份配置，而不会暴露值。
+
+`get_tags_catalog` 每次只取一页；将响应的 `next_cursor` 原样带入下一次调用，并保持相同的驱动过滤条件。配置改变后应从第一页重新读取。
+
+`preview_rules_batch` 接受 `{match, cases:[{point, expected?}]}`，样本数量与字段见[批量试算 API](../api/rules.md#批量试算-post-rules-preview-batch)。`expected:false` 与省略 `expected` 不同：前者检查表达式是否不匹配，后者只取得实际结果。编译错误、逐例求值错误和期望不一致均是正常响应（`isError=false`），HTTP 鉴权、限流、请求格式错误或服务不可用仍为工具错误。
+
+### 工具契约同步
+
+CoreC 的 `cmd/corec-mcp/tools.go` 是工具定义来源；生成测试从中产出 `cmd/corec-mcp/tools_manifest.json`，包括标题、参数 schema、读写分类、危险等级和 REST 映射。Dashboard 仓库 vendored 同一份 `src/features/assistant/tools.contract.json`，两侧的 parity 检查比对完整字段与契约摘要。变更工具时，先更新 Go 定义并运行 `go test ./cmd/corec-mcp -run TestToolsManifest -update`，再同步 Dashboard 契约并运行两侧检查；不要维护独立的工具元数据副本。`class` 和兼容字段 `write` 必须一致，校验配置的 POST 请求仍属于只读工具。
 
 写类工具（**仅** `-allow-write` 时可见；不开时连工具 definition 都不下发，智能体无法知道它们存在）：
 
@@ -71,11 +81,11 @@ go build -o corec-mcp ./cmd/corec-mcp
 | `resume_driver` | `POST /drivers/{name}/resume` | 恢复采集 |
 | `ack_alert` | `POST /alerts/ack` | 确认告警（不立即清除，静默满窗口才清除） |
 
-工具返回的文本是**原样的引擎响应**；非 2xx 时前缀为 `HTTP <code> <text>: <reason>`——这样做是有意：
+工具与资源通过同一条 stdio 安全出口。响应保留可用的状态与遥测数据；已知凭据字段和头部被替换，端点只保留 scheme 与 host，错误自由文本改为固定摘要。非 2xx 文本仍以前缀 `HTTP <code> <text>:` 标示状态，后续内容经过相同净化。
 
-- 智能体拿到 `HTTP 429` 就知道该退避、不要立刻重试；
-- 拿到 `is read-only (protect: read-only)` 就知道是配置约束，不是自己写错了语法；
-- 拿到 `HTTP 401` 就知道 secret 有问题，而不是继续猜端点。
+- `HTTP 429` 保留限速状态，调用方应退避而不要立即重试；
+- 错误细节不通过 MCP 回显，需结合 REST 控制台或服务端日志排查；
+- `HTTP 401` 标示 CoreC 鉴权失败，不会回显配置中的 secret。
 
 ### 文本之外的第二个通道：`isError`
 
@@ -97,7 +107,7 @@ go build -o corec-mcp ./cmd/corec-mcp
 
 `validate_configs` 的 `400` 降级为 `isError=false`（校验结论"不合法"以文本返回）；其余非 2xx 一律 `true`。
 
-写类工具：任何非 2xx（含 read-only `400`、限速 `429`、鉴权 `401`、`5xx`）都 `isError=true`，文本原样携带状态码与拒绝理由供智能体区分；仅 `validate_configs` 的 `400` 降级为 `false`。
+写类工具：任何非 2xx（含 read-only `400`、限速 `429`、鉴权 `401`、`5xx`）都 `isError=true`，文本保留 HTTP 状态码与固定错误摘要；仅 `validate_configs` 的 `400` 降级为 `false` 并保留 `valid:false` 校验结论。
 
 ## 资源与提示词
 
@@ -152,7 +162,7 @@ go build -o corec-mcp ./cmd/corec-mcp
 |---|---|---|
 | 运行位置 | 本地进程，stdio 给桌面 MCP 客户端 | 浏览器，`fetch` 直连你配置的 OpenAI 兼容端点 |
 | 谁持 secret | 启动参数 / 环境变量 | 浏览器 localStorage（UI 明示披露） |
-| 工具面 | 读类 + 写类（写类需 `-allow-write`），数量以两侧工具清单为准 | 与 MCP 同名工具；无 `read_tag`（由 `list_tags(exact)` 覆盖） |
+| 工具面 | 读类 + 写类（写类需 `-allow-write`），契约见两侧同步的工具清单 | 消费 CoreC vendored 工具契约，写类需用户显式开启 |
 | 写操作 | `-allow-write` 默认关 | "允许写操作"默认关、刷新即回落，且每次写需人工确认 |
 
 **对后端的影响：没有。** 助手不新增端点、不改鉴权、不改写保护；它产生的写入与人工 API、`corec-mcp` 的写入在引擎侧不可区分。
@@ -161,7 +171,7 @@ go build -o corec-mcp ./cmd/corec-mcp
 
 - 助手只能对**已连通**的实例工作——它复用 `/corec/:id/*` 下已有的连接上下文；`/`（实例选择页）没有活跃连接，放不下能真正执行的工具调用。
 - provider 密钥存浏览器 localStorage，是 Dashboard 侧的凭据披露问题。
-- 两份工具定义（Go 与 TypeScript）靠测试断言工具名一致来防漂移；参数与错误语义的同步仍是人工纪律。
+- Dashboard 侧使用 vendored 的 CoreC 工具契约；`make parity` 比较两侧的名称、schema、分类、危险等级、REST 映射与摘要。
 
 CoreC 侧对任何 AI 客户端的立场不变：**它只是 `source: api` 的又一个写入者**，没有特权，也没有豁免。
 
@@ -177,6 +187,6 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | ./corec-mcp -ur
 ## 它不做什么
 
 - **不缓存**：每次工具调用都是一次实时 HTTP 往返，无本地缓存；
-- **不做软写入/自动重试**：非 2xx 响应原样返回，不自动重试；
+- **不做软写入/自动重试**：非 2xx 保留 HTTP 状态并返回净化后的固定摘要，不自动重试；
 - **不改变引擎语义**：不转义质量、不连点、不补心跳；
 - 运维脚本、Dashboard、监控采集走 REST/WS；MCP 是同一控制面的另一个客户端。

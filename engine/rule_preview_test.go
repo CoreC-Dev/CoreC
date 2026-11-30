@@ -101,3 +101,28 @@ func TestPreviewRuleDoesNotTouchActiveRules(t *testing.T) {
 		t.Fatalf("active rule set changed by preview: %+v", stats)
 	}
 }
+
+func TestPreviewRuleBatchSeparatesCompileAndEvaluationErrors(t *testing.T) {
+	e := newPreviewEngine(t)
+	points := []core.DataPoint{
+		{Tag: "first", Value: "text", Type: core.TypeString},
+		{Tag: "second", Value: "other", Type: core.TypeString},
+	}
+	results, compileErr := e.PreviewRuleBatch("value > 90", points)
+	if compileErr != nil {
+		t.Fatalf("valid expression returned compile error: %v", compileErr)
+	}
+	if len(results) != len(points) {
+		t.Fatalf("results = %d, want %d", len(results), len(points))
+	}
+	for i, result := range results {
+		if result.Err == nil || result.Matched {
+			t.Errorf("result %d = %+v, want only a per-point evaluation error", i, result)
+		}
+	}
+
+	results, compileErr = e.PreviewRuleBatch("value >", points)
+	if compileErr == nil || len(results) != 0 {
+		t.Fatalf("compile result = %v, %+v; want one compile error and no evaluations", compileErr, results)
+	}
+}

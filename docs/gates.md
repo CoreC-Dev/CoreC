@@ -111,13 +111,10 @@ func TestSomething(t *testing.T) {
 **规则**：每个 `t.Skip` 须附具体原因。
 
 ## G11: 工具面一致性（tools parity）
-- **失败含义**：`cmd/corec-mcp` 与 Dashboard AI 助手的工具清单出现差异——一边新增/改名/删除了工具，另一边没跟；或同一个工具在两边读写分类不同。后者最危险：意味着 UI 侧可能在不打开写开关时调用到能改变设备的动词。
-- **修复指引**：先在本仓改 `tools.go`，跑 `go test ./cmd/corec-mcp -run TestToolsManifest -update` 重新生成 `cmd/corec-mcp/tools_manifest.json`；再到 `CoreC-Dashboard` 同步 `src/features/assistant/tools.ts`。**两边一起提交**（corec-mcp 与 Dashboard tools.ts 须同一变更同步）。
-- **检查方式**：`scripts/check-tools-parity.mjs` 读本仓生成的清单（`tools_manifest.json`）与 Dashboard 的 `tools.ts` 做集合比对。Dashboard 的工具名不硬编码在脚本里，所以任何一侧的改动都会被看到。
-- **已知有意差异**（登记在脚本里，不是漏洞）：
-  - `read_tag`：CoreC 侧是独立工具，Dashboard 侧由 `list_tags(tag=)` 覆盖——`coveredBy`。
-  - `uiOnly` 当前为空。
-- 两边都独有、或读写分类冲突的，一律失败，**不自动豁免**。
+- **失败含义**：`cmd/corec-mcp` 与 Dashboard 的 vendored 工具契约存在名称、参数 schema、标题、描述、读写分类、危险等级或 REST 映射差异。
+- **修复指引**：先改 `cmd/corec-mcp/tools.go` 中的工具定义与契约元数据，运行 `go test ./cmd/corec-mcp -run TestToolsManifest -update` 生成 `tools_manifest.json`，再同步到 Dashboard 的 `src/features/assistant/tools.contract.json`；两边在同一变更中校验。
+- **检查方式**：`scripts/check-tools-parity.mjs` 结构比较工具字段，并校验两边的 canonical `contract_sha256` 与 `contract_version`。
+- `class` 与兼容字段 `write` 必须一致；写工具仅在 `-allow-write` 启用时向 MCP 客户端公开。所有不匹配均失败，不提供运行时豁免。
 - **何时可跳过**：仅当同级 `CoreC-Dashboard` 检出不存在。`make parity` 已带 `--skip-if-missing`，跳过时输出 `⏭️` 并说明原因，不会伪装成通过。手动跑脚本不加该 flag 时，缺输入退出码为 `2`（与"发现漂移"的 `1` 区分），这样"我看不到"不会被误读成"它没问题"。
 
 ## G12: 代码现代化（go fix 不动点）

@@ -1,11 +1,11 @@
 {
   "comment": "Generated from toolDefs() by cmd/corec-mcp/tools_manifest_test.go; do not edit by hand. Rewrite with: go test ./cmd/corec-mcp -run TestToolsManifest -update",
-  "contract_version": "1",
-  "contract_sha256": "sha256:271a2ccf24497ee7e0df8a8b0a3efc5953352531231d4e9c021e7d05d1b5c870",
+  "contract_version": "2",
+  "contract_sha256": "sha256:f70ab3b8ed1351d06c24b24bc53141c435a71915b8b72e29101c116640613fd4",
   "tools": [
     {
       "name": "ack_alert",
-      "write": true,
+      "title": "Acknowledge alert",
       "description": "Acknowledge an active alert by key (the key is returned by list_alerts). Acknowledgement does not clear it; only silence for the active window does.",
       "input_schema": {
         "properties": {
@@ -18,12 +18,19 @@
           "key"
         ],
         "type": "object"
+      },
+      "class": "write",
+      "write": true,
+      "danger": "medium",
+      "rest": {
+        "method": "POST",
+        "path": "/alerts/ack"
       }
     },
     {
       "name": "diagnostics_snapshot",
-      "write": false,
-      "description": "Collect a bounded evidence bundle for one driver, transport or tag: statuses, scheduler health, latest values, alerts, dead letters and write history, with an optional time window and per-kind limit.",
+      "title": "Get diagnostics snapshot",
+      "description": "Collect bounded status, scheduler, latest-value, alert, rule-counter, dead-letter, write-history, latency and data-age evidence. Logs are reported unavailable because the log stream has no retained historical snapshot.",
       "input_schema": {
         "properties": {
           "driver": {
@@ -31,7 +38,7 @@
             "type": "string"
           },
           "include": {
-            "description": "optional comma list: driver_status,transport_status,engine_stats,scheduler_health,tag_value,alerts,dead_letters,write_history",
+            "description": "optional comma list: stats (engine_stats), driver_status, transport_status, engine_stats, scheduler_health, tag_value, alerts, rules, dlq (dead_letters), dead_letters, write_history, logs, latency, data_age",
             "type": "string"
           },
           "limit": {
@@ -56,11 +63,18 @@
           }
         },
         "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "GET",
+        "path": "/diagnostics/snapshot"
       }
     },
     {
       "name": "driver_status",
-      "write": false,
+      "title": "Get driver status",
       "description": "Report one driver's status: connection state, last read/error, tag count and error/reconnect counters.",
       "input_schema": {
         "properties": {
@@ -73,11 +87,18 @@
           "name"
         ],
         "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "GET",
+        "path": "/drivers/{name}"
       }
     },
     {
       "name": "failed_writes",
-      "write": false,
+      "title": "List failed writes",
       "description": "List write commands that failed after all retries (dead letters), optionally filtered by driver, tag or source (engine or ingress).",
       "input_schema": {
         "properties": {
@@ -95,11 +116,18 @@
           }
         },
         "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "GET",
+        "path": "/write/failed"
       }
     },
     {
       "name": "get_configs",
-      "write": false,
+      "title": "Get configuration projection",
       "description": "Read the running configuration as a secret-free projection (GET /configs/projection): global settings, drivers, transports and rules with structure intact, while every credential is replaced by a placeholder and named in redacted. Applying a change is not exposed here.",
       "input_schema": {
         "properties": {
@@ -113,20 +141,65 @@
           }
         },
         "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "GET",
+        "path": "/configs/projection"
       }
     },
     {
       "name": "get_stats",
-      "write": false,
+      "title": "Get engine statistics",
       "description": "Engine-wide counters: status, uptime, driver/transport/rule counts, read/publish/error/drop totals and points per second.",
       "input_schema": {
         "properties": {},
         "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "GET",
+        "path": "/stats"
+      }
+    },
+    {
+      "name": "get_tags_catalog",
+      "title": "Get configured tag catalog",
+      "description": "Read one page of configured points (not latest values): driver, name, address, type, group, sampling interval, transforms and write protection, without connection settings or credentials. Continue with next_cursor from the response; keep the same driver filter and configuration across pages.",
+      "input_schema": {
+        "properties": {
+          "cursor": {
+            "description": "optional next_cursor from the previous page; omit for the first page",
+            "type": "string"
+          },
+          "driver": {
+            "description": "optional driver name to filter by",
+            "type": "string"
+          },
+          "limit": {
+            "description": "optional page size (default 200, max 500)",
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "GET",
+        "path": "/tags/catalog"
       }
     },
     {
       "name": "list_alerts",
-      "write": false,
+      "title": "List alerts",
       "description": "List active alerts with their key, message, occurrence count and acknowledgement state, optionally filtered by driver.",
       "input_schema": {
         "properties": {
@@ -136,38 +209,66 @@
           }
         },
         "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "GET",
+        "path": "/alerts"
       }
     },
     {
       "name": "list_drivers",
-      "write": false,
+      "title": "List drivers",
       "description": "List every configured southbound driver with its type, connection state and tag count.",
       "input_schema": {
         "properties": {},
         "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "GET",
+        "path": "/drivers"
       }
     },
     {
       "name": "list_paused_drivers",
-      "write": false,
+      "title": "List paused drivers",
       "description": "List drivers whose collection is currently paused.",
       "input_schema": {
         "properties": {},
         "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "GET",
+        "path": "/drivers/paused"
       }
     },
     {
       "name": "list_rules",
-      "write": false,
+      "title": "List rules",
       "description": "List configured rules with their match expression, action, priority, enabled state and hit/miss counters.",
       "input_schema": {
         "properties": {},
         "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "GET",
+        "path": "/rules"
       }
     },
     {
       "name": "list_tags",
-      "write": false,
+      "title": "List latest tag values",
       "description": "List the latest collected values (value, type, quality, timestamp) of configured points, optionally filtered by driver or tag name substring.",
       "input_schema": {
         "properties": {
@@ -181,20 +282,34 @@
           }
         },
         "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "GET",
+        "path": "/tags"
       }
     },
     {
       "name": "list_transports",
-      "write": false,
+      "title": "List transports",
       "description": "List every configured northbound transport with its type, connection state, publish/failure counters and queue depth.",
       "input_schema": {
         "properties": {},
         "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "GET",
+        "path": "/transports"
       }
     },
     {
       "name": "pause_driver",
-      "write": true,
+      "title": "Pause driver",
       "description": "Pause a driver's collection. The connection is kept; no data points are produced until resumed.",
       "input_schema": {
         "properties": {
@@ -207,11 +322,103 @@
           "name"
         ],
         "type": "object"
+      },
+      "class": "write",
+      "write": true,
+      "danger": "medium",
+      "rest": {
+        "method": "POST",
+        "path": "/drivers/{name}/pause"
+      }
+    },
+    {
+      "name": "preview_rules_batch",
+      "title": "Preview rule cases",
+      "description": "Evaluate one match expression against 1–20 sample points in an isolated engine (POST /rules/preview/batch), optionally comparing each result with expected. Returns per-case matched/ok/error and compile_error; mismatches and expression errors are results, not failed calls. Does not change active rules, publish data or execute actions.",
+      "input_schema": {
+        "properties": {
+          "cases": {
+            "items": {
+              "properties": {
+                "expected": {
+                  "description": "optional expected match result, including false",
+                  "type": "boolean"
+                },
+                "point": {
+                  "properties": {
+                    "device": {
+                      "description": "sample device name",
+                      "type": "string"
+                    },
+                    "driver": {
+                      "description": "sample driver name",
+                      "type": "string"
+                    },
+                    "group": {
+                      "description": "sample group name",
+                      "type": "string"
+                    },
+                    "metadata": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "quality": {
+                      "description": "sample quality: 0 good, 1 bad, 2 uncertain",
+                      "type": "integer"
+                    },
+                    "tag": {
+                      "description": "sample tag name",
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "description": "optional RFC 3339 sample timestamp",
+                      "type": "string"
+                    },
+                    "type": {
+                      "description": "data type: bool, int8, int16, int32, int64, uint8, uint16, uint32, uint64, float32, float64, string, bytes",
+                      "type": "string"
+                    },
+                    "value": {
+                      "description": "sample JSON value; supply type for exact int64/uint64 values"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "point"
+              ],
+              "type": "object"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
+          },
+          "match": {
+            "description": "match expression to evaluate",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "match",
+          "cases"
+        ],
+        "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "POST",
+        "path": "/rules/preview/batch"
       }
     },
     {
       "name": "read_tag",
-      "write": false,
+      "title": "Read one tag",
       "description": "Return the latest cached value of one point on one driver.",
       "input_schema": {
         "properties": {
@@ -229,11 +436,18 @@
           "tag"
         ],
         "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "GET",
+        "path": "/tags"
       }
     },
     {
       "name": "resume_driver",
-      "write": true,
+      "title": "Resume driver",
       "description": "Resume a paused driver's collection.",
       "input_schema": {
         "properties": {
@@ -246,11 +460,18 @@
           "name"
         ],
         "type": "object"
+      },
+      "class": "write",
+      "write": true,
+      "danger": "medium",
+      "rest": {
+        "method": "POST",
+        "path": "/drivers/{name}/resume"
       }
     },
     {
       "name": "transport_status",
-      "write": false,
+      "title": "Get transport status",
       "description": "Report one transport's status: connection state, published/failed counts, queue depth, dropped commands and last publish time.",
       "input_schema": {
         "properties": {
@@ -263,12 +484,19 @@
           "name"
         ],
         "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "GET",
+        "path": "/transports/{name}"
       }
     },
     {
       "name": "validate_configs",
-      "write": false,
-      "description": "Dry-run a candidate configuration against CoreC's validator without applying it (POST /configs/validate). Reports valid/invalid plus the server's own error message.",
+      "title": "Validate configuration",
+      "description": "Dry-run a candidate configuration against CoreC's validator without applying it (POST /configs/validate). Reports valid/invalid plus a fixed error summary; detailed error text is withheld from MCP output.",
       "input_schema": {
         "properties": {
           "payload": {
@@ -280,11 +508,18 @@
           "payload"
         ],
         "type": "object"
+      },
+      "class": "read",
+      "write": false,
+      "danger": "none",
+      "rest": {
+        "method": "POST",
+        "path": "/configs/validate"
       }
     },
     {
       "name": "write_tag",
-      "write": true,
+      "title": "Write tag value",
       "description": "Write a value to a point. The engine enforces per-tag write protection and device write pacing: a read-only point, or a write inside the pacing window, is refused with the reason rather than queued.",
       "input_schema": {
         "properties": {
@@ -315,6 +550,13 @@
           "value"
         ],
         "type": "object"
+      },
+      "class": "write",
+      "write": true,
+      "danger": "high",
+      "rest": {
+        "method": "POST",
+        "path": "/write"
       }
     }
   ]

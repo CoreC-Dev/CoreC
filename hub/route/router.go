@@ -91,6 +91,7 @@ func router(ctx context.Context, secret string, allowedOrigins []string, rateLim
 		r.Get("/transports/{name}", getTransport)
 		r.Post("/transports/{name}/test", testTransport)
 		r.Delete("/transports/{name}", deleteResourceTransport)
+		r.Post("/ingest/preview", previewIngest)
 
 		r.Get("/tags", getAllTags)
 		// Configured point inventory (no values, no settings), paginated.

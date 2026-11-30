@@ -104,14 +104,22 @@ for (const name of ui.keys()) {
 for (const [name, m] of mcp) {
   const u = ui.get(name)
   if (!u) continue
-  if (m.write !== u.write) {
-    problems.push(`${name}: class differs (corec-mcp write=${m.write}, dashboard write=${u.write})`)
+  for (const key of ['title', 'class', 'write', 'danger', 'description']) {
+    if (m[key] !== u[key]) {
+      problems.push(`${name}: ${key} differs (corec-mcp ${JSON.stringify(m[key])}, dashboard ${JSON.stringify(u[key])})`)
+    }
+  }
+  if (m.class !== (m.write ? 'write' : 'read')) {
+    problems.push(`${name}: CoreC class ${m.class} disagrees with legacy write=${m.write}`)
+  }
+  if (u.class !== (u.write ? 'write' : 'read')) {
+    problems.push(`${name}: dashboard class ${u.class} disagrees with legacy write=${u.write}`)
   }
   if (JSON.stringify(canonical(m.input_schema)) !== JSON.stringify(canonical(u.input_schema))) {
-    problems.push(`${name}: argument schema differs — fix both sides in the same change`)
+    problems.push(`${name}: input_schema differs — re-vendor the CoreC contract`)
   }
-  if (m.description !== u.description) {
-    problems.push(`${name}: description differs — the contract is the source, re-vendor it`)
+  if (JSON.stringify(canonical(m.rest)) !== JSON.stringify(canonical(u.rest))) {
+    problems.push(`${name}: REST mapping differs (corec-mcp ${JSON.stringify(m.rest)}, dashboard ${JSON.stringify(u.rest)})`)
   }
 }
 

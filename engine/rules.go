@@ -11,9 +11,8 @@ import (
 // ruleRole groups the engine's rule management: the active rule engine,
 // its configuration entrypoint (initRules), and the rule inspection,
 // disable, and preview API surface. CoreCEngine keeps thin forwarders
-// to this role so the
-// core.Engine / core.RuleManager / core.RulePreviewer method sets are
-// unchanged.
+// to this role so the core rule interfaces remain satisfied without importing
+// the concrete rule package from the route layer.
 type ruleRole struct {
 	ruleEngine core.RuleEngine
 }
@@ -93,4 +92,10 @@ func (r *ruleRole) SetRuleDisabledByName(name string, disabled bool) error {
 // instead of telling the author why.
 func (r *ruleRole) PreviewRule(match string, point core.DataPoint) (bool, error) {
 	return rule.PreviewMatch(match, point)
+}
+
+// PreviewRuleBatch compiles once and associates only evaluation failures with
+// their respective samples; the top-level error is reserved for compilation.
+func (r *ruleRole) PreviewRuleBatch(match string, points []core.DataPoint) ([]core.RulePreviewCaseResult, error) {
+	return rule.PreviewMatchBatch(match, points)
 }

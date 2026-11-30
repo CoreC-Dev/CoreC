@@ -15,7 +15,7 @@ CoreC 核心内置一套 RESTful API 与 WebSocket 实时流接口，用于驱�
 | 基础地址 | `http://<host>:<port>`，由 `global.api.listen` 决定 |
 | 内容类型 | `application/json`（绝大多数请求体与响应体）；例外：`GET /configs/raw` 与 `GET /configs/backups/{name}` 返回 `application/yaml`，`GET /metrics` 返回 Prometheus 文本格式（`text/plain; version=0.0.4`） |
 | 字符编码 | UTF-8 |
-| 请求体上限 | 1 MiB（`maxRequestBody`）。超出上限：`/write`、`/write/batch` 返回 `500`，其余端点返回 `400` |
+| 请求体上限 | 1 MiB（`maxRequestBody`）。超出上限：`/write`、`/write/batch` 返回 `500`，`/ingest/preview` 返回 `413`，其余端点返回 `400` |
 | 鉴权方式 | Bearer Token（`Authorization` 请求头；WebSocket 升级请求另可用子协议 `token.<secret>`（首选）或 `?token=` 查询参数（legacy），见下文） |
 
 ## 认证
@@ -104,10 +104,11 @@ API 内置 CORS 中间件，用于支持浏览器端仪表盘跨域访问。行�
 | `400 Bad Request` | 请求格式错误 | JSON 解析失败、规则名/索引不存在、`POST /write` 目标驱动不存在或未连接、`POST /write` 与 `/write/batch` 缺失 `type` 字段、批量写空数组或超 128 条、备份名非法或备份校验失败、PATCH 配置键不合法、`PUT /configs` 的 `path` 校验失败（绝对路径/越出配置目录）等 |
 | `401 Unauthorized` | 认证失败 | Token 缺失或不匹配 |
 | `404 Not Found` | 资源不存在 | 驱动/传输名称未找到、规则名未找到、告警键不存在、配置备份不存在 |
+| `413 Request Entity Too Large` | 请求体积超限 | `POST /ingest/preview` 的请求体、样本或主题超限 |
 | `422 Unprocessable Entity` | 全部批量写失败 | `POST /write/batch` 请求合法但所有指令均被设备层面拒绝 |
 | `429 Too Many Requests` | 请求频率超限 | 触发速率限制中间件（`global.api.rate-limit-per-sec`，按客户端 IP 令牌桶，超限响应带 `Retry-After: 1`） |
 | `500 Internal Server Error` | 内部错误 | 写入失败、配置应用失败、资源级 DELETE 应用失败等（响应体为脱敏的 `internal server error`，真实原因仅记录服务端日志） |
-| `501 Not Implemented` | 能力不支持 | 引擎未实现端点依赖的可选角色接口（如 `GET /write/history` 需要 `core.WriteAuditor`、`POST /rules/preview` 需要 `core.RulePreviewer`、`GET /alerts`/`POST /alerts/ack`/`WS /alerts/stream` 需要 `core.AlertProvider`/`core.AlertStreamer`、驱动暂停/恢复与 `GET /drivers/paused` 需要暂停角色、`GET /configs/audit` 需 executor 注入审计函数） |
+| `501 Not Implemented` | 能力不支持 | `POST /ingest/preview` 未注入纯解析适配器，或引擎未实现端点依赖的可选角色接口（如 `GET /write/history` 需要 `core.WriteAuditor`、`POST /rules/preview` 需要 `core.RulePreviewer`、`GET /alerts`/`POST /alerts/ack`/`WS /alerts/stream` 需要 `core.AlertProvider`/`core.AlertStreamer`、驱动暂停/恢复与 `GET /drivers/paused` 需要暂停角色、`GET /configs/audit` 需 executor 注入审计函数） |
 | `503 Service Unavailable` | 服务状态不满足 | 空配置启动（无配置文件路径）时访问配置/备份端点、`GET /configs` 无活动配置、`GET /healthz/ready` 引擎未就绪 |
 
 ## 端点索引
@@ -143,6 +144,7 @@ API 内置 CORS 中间件，用于支持浏览器端仪表盘跨域访问。行�
 | `GET` | `/transports/{name}` | 是 | 获取指定传输状态 |
 | `POST` | `/transports/{name}/test` | 是 | 向该运行中传输发布一条测试消息（会真实送达通知渠道）；返回 `{ok,message}`，连通与失败均 200，名称不存在 404 |
 | `DELETE` | `/transports/{name}` | 是 | 删除单个传输——被规则引用时返回 400 并说明原因；同上走完整安全链 |
+| `POST` | `/ingest/preview` | 是 | [离线解析入站样本](data.md#ingest-preview)，不连接、不发布、不进入引擎管道 |
 | `GET` | `/tags/catalog` | 是 | 已配置点位清单（地址/类型/变换/写保护），分页；不含点位值与配置凭据 |
 | `GET` | `/tags` | 是 | 获取所有驱动最新标签值 |
 | `POST` | `/write` | 是 | 向设备写入标签值 |
@@ -156,7 +158,7 @@ API 内置 CORS 中间件，用于支持浏览器端仪表盘跨域访问。行�
 | `DELETE` | `/rules/{name}` | 是 | 删除单条规则（按 name）——同上走完整安全链 |
 | `GET` | `/alerts` | 是 | 查询活动规则告警 + 有界生命周期历史（详见 [告警 API](alerts.md)） |
 | `POST` | `/alerts/ack` | 是 | 确认（Acknowledge）一条活动告警（详见 [告警 API](alerts.md)） |
-| `GET` | `/diagnostics/snapshot` | 是 | 聚合的诊断证据包（状态/调度/点位/告警/死信/写历史），支持时间窗口与条数上限 |
+| `GET` | `/diagnostics/snapshot` | 是 | 聚合诊断证据（状态/规则计数/调度/点位/告警/死信/写历史/延迟/数据年龄），支持时间窗口与条数上限；日志历史明确报告不可用 |
 | `GET` | `/stats` | 是 | 获取引擎运行统计 |
 | `GET` | `/metrics` | 是 | Prometheus 文本格式指标 |
 | `GET` | `/debug/pprof/*` | 是 | pprof 性能分析端点（可配置关闭或独立端口） |

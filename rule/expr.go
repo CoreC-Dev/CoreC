@@ -223,19 +223,53 @@ func (n *allNode) evalErrors() (uint64, time.Time) { return 0, time.Time{} }
 // POST /rules/preview via core.RulePreviewer; the active rule set is
 // never touched.
 func PreviewMatch(match string, point core.DataPoint) (bool, error) {
-	trimmed := strings.TrimSpace(match)
-	if trimmed == "" {
-		return false, fmt.Errorf("empty expression")
-	}
-	if strings.EqualFold(trimmed, "ALL") {
-		return true, nil
-	}
-	node, err := compileExpr(trimmed)
+	node, always, err := compilePreviewMatch(match)
 	if err != nil {
 		return false, err
+	}
+	if always {
+		return true, nil
 	}
 	if en, ok := node.(*exprLangNode); ok {
 		return en.evalErr(point)
 	}
 	return node.eval(point), nil
+}
+
+// PreviewMatchBatch compiles match once and evaluates each point against that
+// isolated program. Only the returned top-level error is a compile error; a
+// sample-specific type/evaluation failure stays attached to its own result.
+func PreviewMatchBatch(match string, points []core.DataPoint) ([]core.RulePreviewCaseResult, error) {
+	node, always, err := compilePreviewMatch(match)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]core.RulePreviewCaseResult, len(points))
+	if always {
+		for i := range results {
+			results[i].Matched = true
+		}
+		return results, nil
+	}
+	for i := range points {
+		point := points[i]
+		if en, ok := node.(*exprLangNode); ok {
+			results[i].Matched, results[i].Err = en.evalErr(point)
+		} else {
+			results[i].Matched = node.eval(point)
+		}
+	}
+	return results, nil
+}
+
+func compilePreviewMatch(match string) (node exprNode, always bool, err error) {
+	trimmed := strings.TrimSpace(match)
+	if trimmed == "" {
+		return nil, false, fmt.Errorf("empty expression")
+	}
+	if strings.EqualFold(trimmed, "ALL") {
+		return nil, true, nil
+	}
+	node, err = compileExpr(trimmed)
+	return node, false, err
 }

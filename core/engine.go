@@ -65,6 +65,19 @@ type RulePreviewer interface {
 	PreviewRule(match string, point DataPoint) (bool, error)
 }
 
+// RulePreviewCaseResult is the isolated result of evaluating one sample point.
+type RulePreviewCaseResult struct {
+	Matched bool
+	Err     error
+}
+
+// RuleBatchPreviewer compiles a match expression once, then evaluates it
+// independently for each point. The returned top-level error is exclusively a
+// compile error; evaluation errors belong to their corresponding result.
+type RuleBatchPreviewer interface {
+	PreviewRuleBatch(match string, points []DataPoint) (results []RulePreviewCaseResult, compileErr error)
+}
+
 // DataAccessor covers synchronous read/write operations and cached
 // latest values, used by the API layer.
 type DataAccessor interface {

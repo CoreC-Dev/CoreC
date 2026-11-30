@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
@@ -24,31 +23,6 @@ const (
 	secretSetPlaceholder   = "<secret:set>"
 	secretUnsetPlaceholder = "<secret:unset>"
 )
-
-// secretKeyFragments are matched case-insensitively against setting keys. A
-// key containing any fragment has its value replaced by a placeholder at any
-// nesting depth, so driver/transport settings (free-form maps) cannot leak a
-// credential through a key this file does not enumerate.
-var secretKeyFragments = []string{
-	"password",
-	"passwd",
-	"secret",
-	"token",
-	"credential",
-	"api-key",
-	"apikey",
-	"api_key",
-	"private-key",
-	"private_key",
-	"client-key",
-	"client_key",
-	"access-key",
-	"access_key",
-	"auth",
-	"bearer",
-	"hmac",
-	"cookie",
-}
 
 // configProjection is a secret-free view of the active configuration: the
 // structure an operator needs to reason about drivers, transports and rules,
@@ -264,7 +238,7 @@ func projectDriver(d *core.DriverConfig, redacted *[]string) driverProjection {
 	p := driverProjection{
 		Name:     d.Name,
 		Type:     d.Type,
-		Settings: maskSettings(d.Settings, base+".settings", redacted),
+		Settings: projectSettings(d.Settings, driverProjectionSchema(d.Type), base+".settings", redacted),
 	}
 	for i := range d.Tags {
 		t := &d.Tags[i]
@@ -288,7 +262,7 @@ func projectTransport(t *core.TransportConfig, redacted *[]string) transportProj
 	return transportProjection{
 		Name:          t.Name,
 		Type:          t.Type,
-		Settings:      maskSettings(t.Settings, base+".settings", redacted),
+		Settings:      projectSettings(t.Settings, transportProjectionSchema(t.Type), base+".settings", redacted),
 		BatchSize:     t.BatchSize,
 		FlushInterval: t.FlushInterval,
 		RetryCount:    t.RetryCount,
@@ -313,57 +287,6 @@ func projectRule(r *core.RuleConfig) ruleProjection {
 		}
 	}
 	return p
-}
-
-// maskSettings returns a copy of in with secret-keyed values replaced. Keys are
-// visited in sorted order so redacted is deterministic.
-func maskSettings(in map[string]any, path string, redacted *[]string) map[string]any {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]any, len(in))
-	keys := make([]string, 0, len(in))
-	for k := range in {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		childPath := path + "." + k
-		if isSecretKey(k) {
-			out[k] = secretPlaceholder(in[k])
-			*redacted = append(*redacted, childPath)
-			continue
-		}
-		out[k] = maskValue(in[k], childPath, redacted)
-	}
-	return out
-}
-
-// maskValue recurses through the generic YAML shapes so secrets nested in maps
-// and lists are masked too.
-func maskValue(v any, path string, redacted *[]string) any {
-	switch t := v.(type) {
-	case map[string]any:
-		return maskSettings(t, path, redacted)
-	case []any:
-		out := make([]any, len(t))
-		for i := range t {
-			out[i] = maskValue(t[i], fmt.Sprintf("%s[%d]", path, i), redacted)
-		}
-		return out
-	default:
-		return v
-	}
-}
-
-func isSecretKey(key string) bool {
-	k := strings.ToLower(key)
-	for _, fragment := range secretKeyFragments {
-		if strings.Contains(k, fragment) {
-			return true
-		}
-	}
-	return false
 }
 
 // secretPlaceholder reports whether a value is configured without revealing it.

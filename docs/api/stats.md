@@ -287,7 +287,7 @@ watch -n 1 'curl -s http://localhost:9090/stats \
 
 ## 诊断快照 — `GET /diagnostics/snapshot`
 
-把引擎已有的只读状态聚合成**一个有界、可引用**的证据包：驱动/传输状态、调度健康、点位最新值、告警、死信与写入历史。每条证据带 `id`，调用方引用该 `id` 即可回溯到具体来源。
+把引擎已有的只读状态聚合成**一个有界、可引用**的证据包：驱动/传输状态、规则计数、调度健康、点位最新值、告警、死信、写入历史、聚合延迟与数据年龄直方图。每条证据带 `id`，调用方引用该 `id` 即可回溯到具体来源。日志类别会明确报告不可用，因为日志接口只提供实时订阅，不保留可供快照读取的历史。
 
 ### 请求
 
@@ -299,8 +299,8 @@ GET /diagnostics/snapshot?driver=plc2&since=2026-11-29T04:00:00Z&include=driver_
 |:---|:---|
 | `driver` / `transport` / `tag` | 收窄到单个实体；`tag` 精确匹配 |
 | `since` / `until` | RFC 3339 观察窗口，只影响带时间戳的证据（告警历史、死信、写入历史） |
-| `include` | 逗号分隔的证据类型，默认全部：`engine_stats`、`driver_status`、`transport_status`、`scheduler_health`、`tag_value`、`alerts`、`dead_letters`、`write_history` |
-| `limit` | 每类历史证据的条数上限，默认 50，超过 200 按 200 处理 |
+| `include` | 逗号分隔的证据类型，默认全部：`engine_stats`、`driver_status`、`transport_status`、`scheduler_health`、`tag_value`、`alerts`、`rules`、`dead_letters`、`write_history`、`logs`、`latency`、`data_age`；`stats` 是 `engine_stats` 的别名，`dlq` 是 `dead_letters` 的别名 |
+| `limit` | 每类证据的条数上限，默认 50，超过 200 按 200 处理 |
 
 ### 响应
 
@@ -318,7 +318,7 @@ GET /diagnostics/snapshot?driver=plc2&since=2026-11-29T04:00:00Z&include=driver_
       "kind": "driver_status",
       "subject": "plc2",
       "captured_at": "2026-11-29T05:00:00Z",
-      "values": { "state": "error", "last_error": "dial tcp timeout", "error_count": 12 }
+      "values": { "state": "error", "has_error": true, "error_count": 12 }
     }
   ],
   "unavailable": [{ "kind": "alerts", "reason": "engine does not implement AlertProvider" }],
@@ -337,8 +337,9 @@ GET /diagnostics/snapshot?driver=plc2&since=2026-11-29T04:00:00Z&include=driver_
 
 ### 边界行为
 
-- 证据总数上限 400 条；超限时 `truncated=true`，先保留状态类证据，再保留历史类。
-- 引擎未实现的可选角色（如告警、写入审计、调度健康）写入 `unavailable`，请求仍返回 `200`。
+- 证据总数上限 400 条、单条证据与完整响应均有字节上限；字段形状、条数或字节触限时设置 `truncated=true` 并给出原因。
+- 引擎未实现的可选角色（如告警、写入审计、调度健康、延迟直方图）写入 `unavailable`，请求仍返回 `200`；`logs` 始终报告无保留历史快照。
+- 规则证据只包含规则索引、优先级、启用状态与计数，不导出名称、表达式或目标等自由文本。
 - 时间格式非法、`until` 早于 `since`、`limit` 非正整数、`include` 含未知类型 → `400`。
 - 快照不返回任何配置凭据；需要配置结构请用 `GET /configs/projection`。
 

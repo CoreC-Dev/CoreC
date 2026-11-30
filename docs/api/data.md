@@ -1,6 +1,6 @@
 ---
 title: 数据读写
-description: CoreC 数据读写 API，包含获取所有标签最新值（GET /tags）、向设备写入标签值（POST /write）、写入审计历史（GET /write/history）与死信队列（GET /write/failed）。
+description: CoreC 数据 API，包含标签值、点表目录、离线入站解析预览、设备写入、写入审计历史与死信队列。
 ---
 
 # 数据读写
@@ -132,6 +132,53 @@ GET /tags/catalog?driver=plc1&limit=100&cursor=
 | `next_cursor` | 还有下一页时给出 |
 
 `limit` 非正整数、`cursor` 非非负整数 → `400`；无活动配置 → `503`。
+
+## 入站解析预览 — `POST /ingest/preview` {#ingest-preview}
+
+用调用方提供的样本离线运行入站解析器，返回一个 `DataPoint`。不创建驱动或传输、不连接设备或 Broker、不发布数据、不进入引擎缓存或规则管道，也不读取或修改活动配置。该端点不是连通性测试。
+
+### 请求
+
+```http
+POST /ingest/preview
+Content-Type: application/json
+```
+
+```json {v-pre}
+{
+  "parser": {
+    "type": "jsonpath",
+    "driver": "gateway",
+    "tag": "{{ .payload.name }}",
+    "value": "{{ .payload.value }}",
+    "data-type": "float64",
+    "timestamp": "{{ .payload.ts }}",
+    "timestamp-format": "unix"
+  },
+  "payload": "{\"name\":\"temperature\",\"value\":42.5,\"ts\":1700000000}",
+  "topic": "plant/sensor"
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|:---|:---|:---|:---|
+| `parser` | object | 否 | 与传输 `settings.parser` 相同的解析设置；省略或 `null` 时使用 `default` 解析器。支持 `default`、`jsonpath`、`raw`，详见[Parser 配置](../guide/chained-core.md#parser-配置) |
+| `payload` | string | 是 | 原始样本的字符串表示，JSON 载荷须作为字符串转义；允许空字符串，是否可解析由所选解析器决定 |
+| `topic` | string | 否 | MQTT 主题上下文，供 <code v-pre>{{ .topic }}</code> 或 `tag-from-topic` 使用；默认空字符串 |
+
+请求体必须是单个 JSON 对象，不接受其他顶层字段或尾随 JSON。`payload` 上限 64 KiB、`topic` 上限 4 KiB（均按 UTF-8 字节计算）；整个编码后的请求体仍受 1 MiB 上限约束。
+
+### 响应
+
+`200 OK` 返回 `{"point": <DataPoint>}`。解析行为与 MQTT/HTTP 入站路径一致：未提供时间戳时使用当前时间，`jsonpath` 时间戳无法解析时也回退到当前时间；原始标量转换保留运行时的回退语义（例如无效数值可转为零）。成功仅表示该解析器产生了可 JSON 序列化的点位，不代表配置、设备地址、规则或业务值有效；该端点不会执行整份配置的语义校验。
+
+指定整数 `data-type` 时，解析器保留 64 位整数精度；客户端应避免将超出 JavaScript 安全整数范围的 JSON 数字转成普通 `number`。样本和返回点位可能含业务敏感数据，该端点不做内容脱敏。
+
+| 状态码 | 说明 |
+|:---|:---|
+| `400 Bad Request` | 请求格式错误、缺失或非字符串 `payload`、未知解析器、样本解析失败，或结果含 `NaN`/无穷值等无法 JSON 序列化的内容 |
+| `413 Request Entity Too Large` | 请求体、样本或主题超限 |
+| `501 Not Implemented` | 嵌入式宿主未注入 `core.IngestPreviewer`；标准 `corec` 入口已装配纯解析实现 |
 
 ## 写入标签值
 

@@ -16,9 +16,46 @@ import (
 // mode -- the listing itself is the authorization.
 type toolDef struct {
 	name        string
+	title       string
 	description string
 	schema      map[string]any
 	write       bool
+	danger      string
+	rest        restMapping
+}
+
+type restMapping struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+}
+
+type toolMetadata struct {
+	title  string
+	danger string
+	rest   restMapping
+}
+
+var toolMetadataByName = map[string]toolMetadata{
+	"list_drivers":         {title: "List drivers", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/drivers"}},
+	"driver_status":        {title: "Get driver status", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/drivers/{name}"}},
+	"list_tags":            {title: "List latest tag values", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/tags"}},
+	"read_tag":             {title: "Read one tag", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/tags"}},
+	"list_alerts":          {title: "List alerts", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/alerts"}},
+	"list_paused_drivers":  {title: "List paused drivers", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/drivers/paused"}},
+	"get_configs":          {title: "Get configuration projection", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/configs/projection"}},
+	"validate_configs":     {title: "Validate configuration", danger: "none", rest: restMapping{Method: http.MethodPost, Path: "/configs/validate"}},
+	"list_transports":      {title: "List transports", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/transports"}},
+	"transport_status":     {title: "Get transport status", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/transports/{name}"}},
+	"get_stats":            {title: "Get engine statistics", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/stats"}},
+	"list_rules":           {title: "List rules", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/rules"}},
+	"failed_writes":        {title: "List failed writes", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/write/failed"}},
+	"diagnostics_snapshot": {title: "Get diagnostics snapshot", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/diagnostics/snapshot"}},
+	"get_tags_catalog":     {title: "Get configured tag catalog", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/tags/catalog"}},
+	"preview_rules_batch":  {title: "Preview rule cases", danger: "none", rest: restMapping{Method: http.MethodPost, Path: "/rules/preview/batch"}},
+	"write_tag":            {title: "Write tag value", danger: "high", rest: restMapping{Method: http.MethodPost, Path: "/write"}},
+	"pause_driver":         {title: "Pause driver", danger: "medium", rest: restMapping{Method: http.MethodPost, Path: "/drivers/{name}/pause"}},
+	"resume_driver":        {title: "Resume driver", danger: "medium", rest: restMapping{Method: http.MethodPost, Path: "/drivers/{name}/resume"}},
+	"ack_alert":            {title: "Acknowledge alert", danger: "medium", rest: restMapping{Method: http.MethodPost, Path: "/alerts/ack"}},
 }
 
 func obj(props map[string]any, required []string) map[string]any {
@@ -36,7 +73,7 @@ func strProp(desc string) map[string]any {
 	return map[string]any{"type": "string", "description": desc}
 }
 
-func (s *server) toolDefs() []map[string]any {
+func (s *server) toolDefinitionSpecs() []toolDef {
 	defs := []toolDef{
 		{
 			name:        "list_drivers",
@@ -112,25 +149,26 @@ func (s *server) toolDefs() []map[string]any {
 		},
 		{
 			name:        "diagnostics_snapshot",
-			description: "Collect a bounded evidence bundle for one driver, transport or tag: statuses, scheduler health, latest values, alerts, dead letters and write history, with an optional time window and per-kind limit.",
+			description: "Collect bounded status, scheduler, latest-value, alert, rule-counter, dead-letter, write-history, latency and data-age evidence. Logs are reported unavailable because the log stream has no retained historical snapshot.",
 			schema: obj(map[string]any{
 				"driver":    strProp("optional driver name"),
 				"transport": strProp("optional transport name"),
 				"tag":       strProp("optional tag name"),
 				"since":     strProp("optional RFC 3339 start of the observation window"),
 				"until":     strProp("optional RFC 3339 end of the observation window"),
-				"include":   strProp("optional comma list: driver_status,transport_status,engine_stats,scheduler_health,tag_value,alerts,dead_letters,write_history"),
+				"include":   strProp("optional comma list: stats (engine_stats), driver_status, transport_status, engine_stats, scheduler_health, tag_value, alerts, rules, dlq (dead_letters), dead_letters, write_history, logs, latency, data_age"),
 				"limit":     map[string]any{"type": "integer", "description": "optional per-kind cap (default 50, max 200)"},
 			}, nil),
 		},
 		{
 			name:        "validate_configs",
-			description: "Dry-run a candidate configuration against CoreC's validator without applying it (POST /configs/validate). Reports valid/invalid plus the server's own error message.",
+			description: "Dry-run a candidate configuration against CoreC's validator without applying it (POST /configs/validate). Reports valid/invalid plus a fixed error summary; detailed error text is withheld from MCP output.",
 			schema: obj(map[string]any{
 				"payload": strProp("full configuration as YAML text"),
 			}, []string{"payload"}),
 		},
 	}
+	defs = append(defs, previewToolDefs()...)
 
 	if s.write {
 		defs = append(defs,
@@ -167,6 +205,21 @@ func (s *server) toolDefs() []map[string]any {
 		)
 	}
 
+	for i := range defs {
+		metadata, ok := toolMetadataByName[defs[i].name]
+		if !ok {
+			panic("missing tool contract metadata for " + defs[i].name)
+		}
+		defs[i].title = metadata.title
+		defs[i].danger = metadata.danger
+		defs[i].rest = metadata.rest
+	}
+
+	return defs
+}
+
+func (s *server) toolDefs() []map[string]any {
+	defs := s.toolDefinitionSpecs()
 	out := make([]map[string]any, 0, len(defs))
 	for _, d := range defs {
 		in := d.schema
@@ -175,6 +228,7 @@ func (s *server) toolDefs() []map[string]any {
 		}
 		out = append(out, map[string]any{
 			"name":        d.name,
+			"title":       d.title,
 			"description": d.description,
 			"inputSchema": in,
 		})
@@ -204,7 +258,9 @@ func (s *server) handleToolCall(req rpcRequest) any {
 	}
 	args := map[string]any{}
 	if len(p.Arguments) > 0 && string(p.Arguments) != "null" {
-		if err := json.Unmarshal(p.Arguments, &args); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(p.Arguments))
+		decoder.UseNumber()
+		if err := decoder.Decode(&args); err != nil {
 			return s.fail(req.ID, codeInvalidParams, "arguments must be an object: "+err.Error())
 		}
 	}
@@ -224,8 +280,23 @@ func (s *server) handleToolCall(req rpcRequest) any {
 
 func (s *server) callTool(name string, args map[string]any) (string, bool) {
 	switch name {
+	case "get_tags_catalog", "preview_rules_batch":
+		return s.callPreview(name, args)
 	case "list_transports", "transport_status", "get_stats", "list_rules", "failed_writes", "diagnostics_snapshot":
 		return s.callEvidence(name, args)
+	case "get_configs", "validate_configs":
+		return s.callConfig(name, args)
+	case "list_drivers", "driver_status", "list_tags", "read_tag", "list_alerts", "list_paused_drivers":
+		return s.callCoreRead(name, args)
+	case "write_tag", "pause_driver", "resume_driver", "ack_alert":
+		return s.callControl(name, args)
+	default:
+		return "unknown tool " + name, true
+	}
+}
+
+func (s *server) callCoreRead(name string, args map[string]any) (string, bool) {
+	switch name {
 	case "list_drivers":
 		return s.get("/drivers")
 	case "driver_status":
@@ -260,8 +331,13 @@ func (s *server) callTool(name string, args map[string]any) (string, bool) {
 		return s.get("/alerts" + withQuery(q))
 	case "list_paused_drivers":
 		return s.get("/drivers/paused")
-	case "get_configs", "validate_configs":
-		return s.callConfig(name, args)
+	default:
+		return "unknown tool " + name, true
+	}
+}
+
+func (s *server) callControl(name string, args map[string]any) (string, bool) {
+	switch name {
 	case "write_tag":
 		body := map[string]any{
 			"driver": argStr(args, "driver"),
@@ -279,8 +355,9 @@ func (s *server) callTool(name string, args map[string]any) (string, bool) {
 		return s.post("/drivers/"+url.PathEscape(argStr(args, "name"))+"/resume", nil)
 	case "ack_alert":
 		return s.post("/alerts/ack", map[string]any{"key": argStr(args, "key")})
+	default:
+		return "unknown tool " + name, true
 	}
-	return "unknown tool " + name, true
 }
 
 // callEvidence answers the read-only evidence verbs: transport, rule and
@@ -347,7 +424,8 @@ func (s *server) callConfig(name string, args map[string]any) (string, bool) {
 		// config comes back as 400 {"error":...,"valid":false} -- that is this
 		// tool's result, not this tool failing. post() marks every non-2xx as
 		// isErr, which would make the agent retry a config it should fix, so a
-		// 400 is downgraded to a plain answer carrying the server's text. Any
+		// 400 is downgraded to a plain answer carrying the validation verdict;
+		// the stdio egress sanitizer replaces free-form error detail. Any
 		// other status (401/429/5xx) stays in the error channel: those are "the
 		// call did not happen", not "here is your verdict".
 		text, bad := s.post("/configs/validate", map[string]any{"payload": payload})
@@ -359,8 +437,7 @@ func (s *server) callConfig(name string, args map[string]any) (string, bool) {
 	return "unknown tool " + name, true
 }
 
-// argInt reads an integer argument. JSON numbers decode as float64, so a
-// caller that passes 50 arrives as 50.0.
+// argInt accepts the lossless JSON number used at the MCP boundary.
 func argInt(args map[string]any, key string) int {
 	switch v := args[key].(type) {
 	case float64:
@@ -429,10 +506,10 @@ func (s *server) post(path string, body any) (string, bool) {
 	return s.do(req)
 }
 
-// do performs one authenticated request. Non-2xx responses are surfaced to
-// the agent verbatim: the status code and the engine's reason are exactly what
-// lets an agent distinguish "fix the command" (400/422) from "back off"
-// (429) from "misconfigured" (401/500), so they are never swallowed.
+// do performs one authenticated request. Non-2xx responses retain their HTTP
+// status and validation shape; the stdio egress sanitizer withholds free-form
+// error details while preserving the distinction between client and server
+// failures.
 func (s *server) do(req *http.Request) (string, bool) {
 	req.Header.Set("Authorization", "Bearer "+s.secret)
 	resp, err := s.client.Do(req)
@@ -464,7 +541,7 @@ func (s *server) do(req *http.Request) (string, bool) {
 // response into a prettier lie.
 func exactTag(raw, driver, tag string) string {
 	var body struct {
-		Tags map[string]any `json:"tags"`
+		Tags map[string]json.RawMessage `json:"tags"`
 	}
 	if err := json.Unmarshal([]byte(raw), &body); err != nil || body.Tags == nil {
 		return raw
@@ -473,12 +550,13 @@ func exactTag(raw, driver, tag string) string {
 	if !ok {
 		return raw
 	}
-	if m, ok := want.(map[string]any); ok {
-		if got, _ := m["driver"].(string); got != "" && got != driver {
-			return raw
-		}
+	var identity struct {
+		Driver string `json:"driver"`
 	}
-	out := map[string]any{"tags": map[string]any{tag: want}}
+	if err := json.Unmarshal(want, &identity); err != nil || (identity.Driver != "" && identity.Driver != driver) {
+		return raw
+	}
+	out := map[string]any{"tags": map[string]json.RawMessage{tag: want}}
 	b, err := json.Marshal(out)
 	if err != nil {
 		return raw

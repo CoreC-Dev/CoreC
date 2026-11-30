@@ -28,10 +28,17 @@ func (e *CoreCEngine) SetRuleDisabledByName(name string, disabled bool) error {
 
 // Compile-time guard: the engine satisfies the optional rule-preview role
 // that the route layer type-asserts.
-var _ core.RulePreviewer = (*CoreCEngine)(nil)
+var (
+	_ core.RulePreviewer      = (*CoreCEngine)(nil)
+	_ core.RuleBatchPreviewer = (*CoreCEngine)(nil)
+)
 
 func (e *CoreCEngine) PreviewRule(match string, point core.DataPoint) (bool, error) {
 	return e.ruleSet.PreviewRule(match, point)
+}
+
+func (e *CoreCEngine) PreviewRuleBatch(match string, points []core.DataPoint) ([]core.RulePreviewCaseResult, error) {
+	return e.ruleSet.PreviewRuleBatch(match, points)
 }
 
 func (e *CoreCEngine) Stats() core.EngineStats {

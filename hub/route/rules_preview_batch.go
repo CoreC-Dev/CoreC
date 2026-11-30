@@ -35,9 +35,8 @@ type previewBatchResult struct {
 }
 
 type previewBatchResponse struct {
-	// CompileError is set only when every case failed with the same message,
-	// which is what a broken expression looks like. A per-case evaluation
-	// problem stays in that case's error field.
+	// CompileError is reported once, separately from per-case evaluation
+	// errors. It is never inferred from repeated error text.
 	CompileError string               `json:"compile_error,omitempty"`
 	Results      []previewBatchResult `json:"results"`
 	Errors       int                  `json:"errors"`
@@ -64,41 +63,47 @@ func previewRuleBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	previewer, ok := getEngine().(core.RulePreviewer)
+	previewer, ok := getEngine().(core.RuleBatchPreviewer)
 	if !ok {
-		renderError(w, r, http.StatusNotImplemented, "rule preview not supported by this engine")
+		renderError(w, r, http.StatusNotImplemented, "batch rule preview not supported by this engine")
 		return
 	}
 
-	resp := previewBatchResponse{Results: make([]previewBatchResult, 0, len(req.Cases))}
-	firstErr := ""
-	sameErr := true
+	points := make([]core.DataPoint, len(req.Cases))
 	for i := range req.Cases {
-		c := &req.Cases[i]
-		matched, err := previewer.PreviewRule(req.Match, c.Point)
-		res := previewBatchResult{Index: i, Matched: matched, Expected: c.Expected}
-		switch {
-		case err != nil:
-			res.Error = err.Error()
-			resp.Errors++
-			if i == 0 {
-				firstErr = res.Error
-			} else if res.Error != firstErr {
-				sameErr = false
-			}
-		case c.Expected != nil && *c.Expected != matched:
-			// A disagreeing case is a result, not a failure: the caller asked
-			// what the expression does, and it answered.
-			res.OK = false
-		default:
-			res.OK = true
-		}
-		resp.Results = append(resp.Results, res)
+		points[i] = req.Cases[i].Point
 	}
-
-	// Every case failing identically points at the expression itself.
-	if resp.Errors == len(req.Cases) && sameErr && firstErr != "" {
-		resp.CompileError = firstErr
+	results, compileErr := previewer.PreviewRuleBatch(req.Match, points)
+	resp := previewBatchResponse{Results: make([]previewBatchResult, 0, len(req.Cases))}
+	if compileErr != nil {
+		resp.CompileError = compileErr.Error()
+		resp.Errors = len(req.Cases)
+		for i := range req.Cases {
+			resp.Results = append(resp.Results, previewBatchResult{
+				Index: i, Expected: req.Cases[i].Expected,
+			})
+		}
+	} else {
+		if len(results) != len(req.Cases) {
+			renderError(w, r, http.StatusInternalServerError, "batch rule preview returned a mismatched result count")
+			return
+		}
+		for i := range req.Cases {
+			c, result := &req.Cases[i], results[i]
+			res := previewBatchResult{Index: i, Matched: result.Matched, Expected: c.Expected}
+			switch {
+			case result.Err != nil:
+				res.Error = result.Err.Error()
+				resp.Errors++
+			case c.Expected != nil && *c.Expected != result.Matched:
+				// A disagreeing case is a result, not a failure: the caller asked
+				// what the expression does, and it answered.
+				res.OK = false
+			default:
+				res.OK = true
+			}
+			resp.Results = append(resp.Results, res)
+		}
 	}
 
 	slog.Info("rule batch preview evaluated",
