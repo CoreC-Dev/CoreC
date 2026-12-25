@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-21T05:25:29Z",
-  "updated_at": "2026-12-25T12:21:24Z",
+  "updated_at": "2026-12-25T13:42:31Z",
   "files": {
     ".editorconfig": {
       "role": "index",
@@ -1935,10 +1935,10 @@
     },
     "engine/alerts_test.go": {
       "role": "observe",
-      "sha256": "9ad8c681e2f1c9ca110b3421040b7c0ec73a95ee63f2f7e92e16182ace41d3a8",
-      "size": 8370,
-      "normalized_sha256": "9ad8c681e2f1c9ca110b3421040b7c0ec73a95ee63f2f7e92e16182ace41d3a8",
-      "format_sha256": "9ad8c681e2f1c9ca110b3421040b7c0ec73a95ee63f2f7e92e16182ace41d3a8",
+      "sha256": "49a3261411cf4715b664244679adfa9479edcbf3a59de3d58f93c4eb952ce159",
+      "size": 8460,
+      "normalized_sha256": "49a3261411cf4715b664244679adfa9479edcbf3a59de3d58f93c4eb952ce159",
+      "format_sha256": "49a3261411cf4715b664244679adfa9479edcbf3a59de3d58f93c4eb952ce159",
       "format_kind": "gofmt"
     },
     "engine/bad_quality_policy_test.go": {
