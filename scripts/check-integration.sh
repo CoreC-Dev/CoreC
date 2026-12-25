@@ -10,7 +10,7 @@ else
   core=$(cd "${COREC_DIR:-$root/../CoreC}" && pwd -P)
 fi
 export COREC_DIR="$core" COREC_DASHBOARD_DIR="$dashboard"
-unset TOOLS_CONTRACT_PATH
+unset TOOLS_CONTRACT_PATH COREC_DATA_FIXTURES
 core_sha=$(git -C "$core" rev-parse HEAD)
 dashboard_sha=$(git -C "$dashboard" rev-parse HEAD)
 echo "CoreC $core_sha / CoreC-Dashboard $dashboard_sha" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -39,6 +39,20 @@ for phase in '' replay/; do
   done
 done
 
+suites=(src/delivery.integration.test.tsx)
+# Only the two immutable delivery-only peers lack the mixed audit and point contracts.
+if [[ $core_sha == 1fa1096e6bbe2bf5a3edfd8a496243a394d1b3b4 || $dashboard_sha == 7812848deae59ac2f61353d5a2be0b37a1651c35 ]]; then
+  echo 'Pinned peer: delivery only; write history and point snapshots not verified' | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+else
+  go -C "$core" test -race ./e2e -run '^(TestWriteHistoryContract|TestE2E_PointSnapshot)$' -count=1 -timeout=90s
+  for name in write-history points point-update points-removed; do
+    file="$COREC_DELIVERY_FIXTURES/$name.json"
+    [[ -s "$file" ]] || { echo "Missing data response: $file" >&2; exit 1; }
+  done
+  export COREC_DATA_FIXTURES="$COREC_DELIVERY_FIXTURES"
+  suites+=(src/writeHistory.integration.test.tsx src/pointSnapshot.integration.test.tsx)
+fi
+
 cd "$dashboard"
 report="$tmp/vitest.json"
 reporters=(--reporter=default --reporter=json "--outputFile.json=$report")
@@ -46,7 +60,7 @@ case "${1:-}" in
   --gates) npm run gates -- "${reporters[@]}" ;;
   '')
     node scripts/check-tools-contract.mjs
-    node_modules/.bin/vitest run src/delivery.integration.test.tsx "${reporters[@]}"
+    node_modules/.bin/vitest run "${suites[@]}" "${reporters[@]}"
     ;;
   *) echo 'Usage: check-integration.sh [--gates]' >&2; exit 2 ;;
 esac
@@ -54,11 +68,17 @@ esac
 node --input-type=module - "$report" <<'JS'
 import { readFileSync } from 'node:fs'
 const { testResults } = JSON.parse(readFileSync(process.argv[2], 'utf8'))
-const suite = testResults.find(t => t.name.endsWith('/src/delivery.integration.test.tsx'))
-for (const phase of ['outage', 'replay']) {
-  const name = `renders and diagnoses CoreC ${phase} receipts`
+function requirePass(file, name) {
+  const suite = testResults.find(t => t.name.endsWith(`/src/${file}.integration.test.tsx`))
   if (!suite?.assertionResults.some(t => t.fullName === name && t.status === 'passed')) {
     throw new Error(`Required integration case did not pass: ${name}`)
   }
+}
+for (const phase of ['outage', 'replay']) {
+  requirePass('delivery', `renders and diagnoses CoreC ${phase} receipts`)
+}
+if (process.env.COREC_DATA_FIXTURES) {
+  requirePass('writeHistory', 'renders CoreC write history and preserves source evidence')
+  requirePass('pointSnapshot', 'reconciles CoreC same-name points across REST and WebSocket')
 }
 JS

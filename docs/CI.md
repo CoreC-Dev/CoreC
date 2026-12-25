@@ -28,7 +28,7 @@ bash .github/scripts/test-release.sh && go test ./.github/scripts/release
 make integration
 ```
 
-`make integration` 也接受 `COREC_DASHBOARD_DIR` 指向指定检出。它打印两仓 HEAD，检查 MCP 清单、工具契约及摘要，运行真实断网和重启回放测试，把临时响应交给 Dashboard 的 Vitest，最后检查结果报告。检出、响应或必需用例缺失、跳过和失败都会阻断。仅 `make parity` 在没有指定同级仓库时允许跳过。对照端升级时，审查并更新工作流中的固定提交，使用运行摘要里的两仓提交在干净检出上复现；定时检查不改变固定基线。
+`make integration` 也接受 `COREC_DASHBOARD_DIR` 指向指定检出。它打印两仓 HEAD，检查 MCP 清单、工具契约及摘要，运行真实断网和重启回放测试，把临时响应交给 Dashboard 的 Vitest，最后检查结果报告。除脚本明确列出的只支持交付验收的固定对照提交外，还要求单笔与批量写入混合审计、同名测点的 REST 快照、实时流和移除后的快照通过对应界面与数据契约测试。仅验证交付时会在摘要中明确标出。检出、响应或必需用例缺失、跳过和失败都会阻断。仅 `make parity` 在没有指定同级仓库时允许跳过。对照端升级时，审查并更新工作流中的固定提交，使用运行摘要里的两仓提交在干净检出上复现；定时检查不改变固定基线。
 
 ## 发布与安装验收
 
