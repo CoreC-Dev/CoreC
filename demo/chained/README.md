@@ -37,6 +37,7 @@ docker compose down
 | ⑥ 一对多分发 | `scenario6/` | PLC → CoreC → MQTT + HTTP | 5 |
 | ⑦ 双向级联 | `scenario7/` | PLC ↔ A ↔ B → subscriber | 5 |
 | ⑧ 自动发现 | `scenario8/` | PLC → CoreC-A → CoreC-B → subscriber | 5 |
+| ⑨ [断线与重放](scenario9/README.md) | `scenario9/` | PLC → CoreC → HTTP 主备 + 磁盘缓存 | 4 |
 
 ## 共享组件
 

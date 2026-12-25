@@ -1,0 +1,30 @@
+global:
+  log-level: info
+  api:
+    listen: 0.0.0.0:9090
+    secret: "${COREC_API_SECRET}"
+  buffer:
+    enabled: true
+    path: /data/offline
+
+drivers:
+  - name: plc
+    type: modbus-tcp
+    settings: { host: mock-plc, port: 502, slave-id: 1, timeout: 2s }
+    tags:
+      - { name: id, address: "40003", type: uint16, interval: 1s, deadband: 1 }
+
+transports:
+  - name: primary
+    type: http
+    batch-size: 1
+    retry-count: 1
+    fallback: backup
+    settings: { url: "http://primary:8080/points", timeout: 500ms }
+  - name: backup
+    type: http
+    batch-size: 1
+    settings: { url: "http://backup:8080/points", timeout: 500ms }
+
+rules:
+  - { name: send-id, match: "ALL", action: forward, target: primary }

@@ -1,0 +1,25 @@
+services:
+  mock-plc:
+    build: { context: ../mock-plc }
+
+  primary:
+    build: { context: ../http-sink }
+
+  backup:
+    build: { context: ../http-sink }
+
+  corec:
+    build:
+      context: ../../..
+      dockerfile: demo/chained/corec.Dockerfile
+    command: ["-config", "/config.yaml"]
+    environment:
+      COREC_API_SECRET: "${COREC_API_SECRET:-demo-token}"
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./corec.yaml:/config.yaml:ro
+      - buffer:/data/offline
+    depends_on: [mock-plc, primary, backup]
+
+volumes:
+  buffer:
