@@ -20,7 +20,7 @@ golangci-lint run --timeout 5m                  # v2，配置见 .golangci.yml�
 
 ## 1. 编译与静态检查（硬门）
 
-- **Go 版本锁 `1.27.3`**（见 `go.mod`）。不要用更高版本才有的语法，也不要降级。
+- **Go 工具链以 `go.mod` 为准**。不要用更高版本才有的语法，也不要降级。
 - `go build ./...` 必须通过；`cmd/corec` 必须能在 `CGO_ENABLED=0` 下交叉编译。
 - `go vet ./...` 必须通过。
 - `golangci-lint run` 必须零 issue。配置在 `.golangci.yml`，**不要为了过 lint 而改配置去放宽规则**——改代码。
@@ -105,7 +105,7 @@ golangci-lint run --timeout 5m                  # v2，配置见 .golangci.yml�
 | 架构 / 接口 / 扩展机制 | `ARCHITECTURE.md`、`docs/architecture/` |
 | 公开 API 端点 | `docs/api/overview.md` 的端点索引 |
 
-文档不同步的 PR 不合。`docs/**`、`README.md` 的改动不触发 CI（见 `.github/workflows/ci.yml` 的 `paths-ignore`），所以文档 PR 不会因测试矩阵卡住——但这不是跳过同步的借口。
+文档不同步的 PR 不合。文档 PR 同样运行门禁和真实 VitePress 构建，`main` 只部署通过门禁的站点产物。
 
 ---
 

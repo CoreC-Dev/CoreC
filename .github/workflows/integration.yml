@@ -1,0 +1,40 @@
+name: Delivery compatibility
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 3'
+
+permissions:
+  contents: read
+
+jobs:
+  receipts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: CoreC
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: CoreC-Dev/CoreC-Dashboard
+          ref: ${{ github.event_name == 'schedule' && 'main' || '7812848deae59ac2f61353d5a2be0b37a1651c35' }}
+          path: CoreC-Dashboard
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: CoreC/go.mod
+          cache-dependency-path: CoreC/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: CoreC-Dashboard/.nvmrc
+          cache: npm
+          cache-dependency-path: CoreC-Dashboard/package-lock.json
+      - run: npm ci
+        working-directory: CoreC-Dashboard
+        env:
+          HUSKY: '0'
+      - run: make -C CoreC integration

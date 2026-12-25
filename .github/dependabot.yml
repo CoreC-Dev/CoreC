@@ -1,7 +1,11 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directory: /
+    directories:
+      - /
+      - /demo/chained/mock-plc
+      - /demo/chained/http-sink
+      - /demo/chained/lora-sim
     schedule:
       interval: weekly
     commit-message:
@@ -14,7 +18,7 @@ updates:
     commit-message:
       prefix: chore(ci)
 
-  - package-ecosystem: gomod
+  - package-ecosystem: npm
     directory: /docs
     schedule:
       interval: monthly

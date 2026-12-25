@@ -1,23 +1,21 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - 'README.md'
-      - '.github/workflows/deploy-docs.yml'
   pull_request:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - 'README.md'
-      - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      pages:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: corec-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -31,17 +29,13 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Download dependencies
-        run: go mod download
-
-      - name: Run tests + structure gates (race; archtest+tastetest run inside ./...)
-        run: go test -race -short -timeout 120s ./...
-
-      - name: Vet
-        run: go vet ./...
-
-      - name: Modernization gate (go fix fixpoint)
-        run: make fix-check
+      - name: Build, vet, race and gate failure regressions
+        run: |
+          go build ./...
+          go mod tidy -diff
+          make vet fix-check test test-gates
+          bash .github/scripts/test-release.sh
+          go test ./.github/scripts/release
 
       - name: Validate GitHub workflow files (actionlint)
         run: |
@@ -52,6 +46,8 @@ jobs:
         run: make lint
 
   build-check:
+    # A release builds and checks the actual archives after this workflow.
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -60,7 +56,7 @@ jobs:
         include:
           - { goos: linux,   goarch: amd64 }
           - { goos: linux,   goarch: arm64 }
-          - { goos: linux,   goarch: arm }
+          - { goos: linux,   goarch: arm, goarm: '7' }
           - { goos: darwin,  goarch: amd64 }
           - { goos: darwin,  goarch: arm64 }
           - { goos: windows, goarch: amd64 }
@@ -80,26 +76,17 @@ jobs:
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
           CGO_ENABLED: 0
         run: go build -o /dev/null ./cmd/corec
 
-  doc-gate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+  docs:
+    uses: ./.github/workflows/docs-gate.yml
+    with:
+      pages: ${{ inputs.pages == true }}
 
-      - name: Document lint
-        run: bash scripts/check-docs.sh
-
-      - name: Fetch CoreC-Dashboard (for the tool-surface parity check)
-        continue-on-error: true
-        run: git clone --depth 1 https://github.com/CoreC-Dev/CoreC-Dashboard "$RUNNER_WORKSPACE/CoreC-Dashboard"
-
-      - name: Tool-surface parity
-        run: |
-          export COREC_DASHBOARD_DIR="${RUNNER_WORKSPACE}/CoreC-Dashboard"
-          node scripts/check-tools-parity.mjs --skip-if-missing
+  integration:
+    uses: ./.github/workflows/integration.yml
 
   coverage:
     runs-on: ubuntu-latest
@@ -116,4 +103,4 @@ jobs:
         run: go mod download
 
       - name: Coverage gate
-        run: bash scripts/check-coverage.sh
+        run: make cover-gate

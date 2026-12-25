@@ -108,5 +108,9 @@ gates: pre-commit test cover-gate test-gates
 install-hooks:
 	@bash scripts/install-hooks.sh
 
+.PHONY: integration
+
+integration:
+	@bash scripts/check-integration.sh
 clean:
 	rm -f corec cover.out

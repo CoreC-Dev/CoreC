@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Either checkout can drive the same drill against a pinned peer or local sibling.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+if [[ -f "$root/go.mod" ]]; then
+  core=$root
+  dashboard=$(cd "${COREC_DASHBOARD_DIR:-$root/../CoreC-Dashboard}" && pwd -P)
+else
+  dashboard=$root
+  core=$(cd "${COREC_DIR:-$root/../CoreC}" && pwd -P)
+fi
+export COREC_DIR="$core" COREC_DASHBOARD_DIR="$dashboard"
+unset TOOLS_CONTRACT_PATH
+core_sha=$(git -C "$core" rev-parse HEAD)
+dashboard_sha=$(git -C "$dashboard" rev-parse HEAD)
+echo "CoreC $core_sha / CoreC-Dashboard $dashboard_sha" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export COREC_DELIVERY_FIXTURES="$tmp/receipts"
+# go test can return zero when the canonical generation test is absent or skipped.
+go -C "$core" test -json ./cmd/corec-mcp -run '^TestToolsManifest' -count=1 >"$tmp/manifest.jsonl" || {
+  cat "$tmp/manifest.jsonl" >&2
+  exit 1
+}
+node --input-type=module - "$tmp/manifest.jsonl" <<'JS'
+import { readFileSync } from 'node:fs'
+const events = readFileSync(process.argv[2], 'utf8').trim().split('\n').map(line => JSON.parse(line))
+if (!events.some(e => e.Test === 'TestToolsManifest' && e.Action === 'pass')) {
+  throw new Error('TestToolsManifest must run and pass')
+}
+JS
+node "$core/scripts/check-tools-parity.mjs"
+go -C "$core" test -race ./e2e -run '^TestE2E_OutageReplay$' -count=1 -timeout=90s
+for phase in '' replay/; do
+  for name in stats transports diagnostics; do
+    file="$COREC_DELIVERY_FIXTURES/$phase$name.json"
+    [[ -s "$file" ]] || { echo "Missing drill response: $file" >&2; exit 1; }
+  done
+done
+
+cd "$dashboard"
+report="$tmp/vitest.json"
+reporters=(--reporter=default --reporter=json "--outputFile.json=$report")
+case "${1:-}" in
+  --gates) npm run gates -- "${reporters[@]}" ;;
+  '')
+    node scripts/check-tools-contract.mjs
+    node_modules/.bin/vitest run src/delivery.integration.test.tsx "${reporters[@]}"
+    ;;
+  *) echo 'Usage: check-integration.sh [--gates]' >&2; exit 2 ;;
+esac
+# Vitest can succeed even when the entire fixture suite was skipped.
+node --input-type=module - "$report" <<'JS'
+import { readFileSync } from 'node:fs'
+const { testResults } = JSON.parse(readFileSync(process.argv[2], 'utf8'))
+const suite = testResults.find(t => t.name.endsWith('/src/delivery.integration.test.tsx'))
+for (const phase of ['outage', 'replay']) {
+  const name = `renders and diagnoses CoreC ${phase} receipts`
+  if (!suite?.assertionResults.some(t => t.fullName === name && t.status === 'passed')) {
+    throw new Error(`Required integration case did not pass: ${name}`)
+  }
+}
+JS
