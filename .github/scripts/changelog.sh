@@ -11,7 +11,7 @@ set -euo pipefail
 
 CURRENT_TAG="${1:-}"
 if [ -z "$CURRENT_TAG" ]; then
-    echo "Usage: changelog.sh <current_tag>"
+    echo "Usage: changelog.sh <current_tag>" >&2
     exit 1
 fi
 
@@ -23,14 +23,23 @@ BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${CURRENT_TA
 # Part 1: Conventional Commits Changelog
 # ============================================================
 
-# Find the previous tag
-PREV_TAG=$(git describe --tags --abbrev=0 "${CURRENT_TAG}^" 2>/dev/null || echo "")
+# A root commit has no parents. With no reachable tag, --always returns a
+# commit hash, not an error. Other Git failures must stop the release.
+current="refs/tags/$CURRENT_TAG"
+parents=$(git log -1 --format=%P "$current" --)
+PREV_TAG=""
+if [[ -n $parents ]]; then
+    previous=$(git describe --tags --match 'v[0-9]*' --abbrev=0 --always "${parents%% *}")
+    if [[ $previous == v* ]]; then
+        PREV_TAG=$previous
+    fi
+fi
 
 if [ -n "$PREV_TAG" ]; then
-    RANGE="${PREV_TAG}..${CURRENT_TAG}"
-    echo "Generating changelog: ${RANGE}" >&2
+    RANGE="refs/tags/${PREV_TAG}..${current}"
+    echo "Generating changelog: ${PREV_TAG}..${CURRENT_TAG}" >&2
 else
-    RANGE="${CURRENT_TAG}"
+    RANGE="$current"
     echo "Generating changelog: first release (${CURRENT_TAG})" >&2
 fi
 
@@ -49,16 +58,17 @@ declare -a CATEGORIES=(
 )
 
 declare -A CAT_LINES
-for cat in feat fix perf refactor docs test ci build chore style; do
-    CAT_LINES[$cat]=""
+for cat_def in "${CATEGORIES[@]}"; do
+    CAT_LINES[${cat_def%%|*}]=""
 done
 
 OTHER_LINES=""
-
+commits=$(git log --no-merges --format='%h %s' "$RANGE" --)
+total_commits=$(git rev-list --count --no-merges "$RANGE" --)
 while IFS= read -r commit_line; do
-    subject=$(echo "$commit_line" | sed 's/^[a-f0-9]* //')
-
-    [[ "$subject" =~ ^Merge ]] && continue
+    [[ -n $commit_line ]] || continue
+    subject=${commit_line#* }
+    [[ -n $subject ]] || subject=${commit_line%% *}
 
     cc_regex='^([a-z]+)(\([^)]+\))?(!)?:\ (.+)$'
     if [[ "$subject" =~ $cc_regex ]]; then
@@ -87,12 +97,11 @@ while IFS= read -r commit_line; do
     else
         OTHER_LINES="${OTHER_LINES}- ${subject}"$'\n'
     fi
-done < <(git log --format="%h %s" "$RANGE" 2>/dev/null)
+done <<< "$commits"
 
 # --- Output changelog ---
 echo "## Release v${VERSION}"
 echo ""
-total_commits=$(git log --oneline "$RANGE" 2>/dev/null | grep -v "^.*Merge" | wc -l | tr -d ' ')
 echo "> ${total_commits} commits since ${PREV_TAG:-initial commit}"
 echo ""
 
