@@ -30,7 +30,7 @@ func generateSelfSignedCert(t *testing.T) (certFile, keyFile string) {
 		IsCA:         true,
 	}
 
-	cert, key, err := generateCertKey(template)
+	cert, key, err := generateCertKeyRaw(template)
 	if err != nil {
 		t.Fatalf("failed to generate cert: %v", err)
 	}
@@ -44,13 +44,6 @@ func generateSelfSignedCert(t *testing.T) (certFile, keyFile string) {
 		t.Fatalf("write key: %v", err)
 	}
 	return certFile, keyFile
-}
-
-// generateCertKey generates a self-signed certificate and private key in PEM
-// encoding using an ECDSA P-256 key.
-func generateCertKey(template *x509.Certificate) (certPEM, keyPEM []byte, err error) {
-	// Delegates to generateCertKeyRaw (ECDSA P-256).
-	return generateCertKeyRaw(template)
 }
 
 func TestModbusTLSInitValid(t *testing.T) {

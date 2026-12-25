@@ -87,7 +87,11 @@ func TestWriteProtectReadOnlyStopsCommandPath(t *testing.T) {
 // must never be collected.
 func TestWriteProtectWriteOnlyNotScheduled(t *testing.T) {
 	e := newTestEngine(t)
-	registerTaggedDriver(e, "plc", nil)
+	tags := []core.TagConfig{
+		{Name: "readable", Address: "40001", Type: "float32", Interval: "1s"},
+		{Name: "cmd_only", Address: "40002", Type: "float32", Interval: "1s", Protect: "write-only"},
+	}
+	d := registerTaggedDriver(e, "plc", tags)
 	// AddTask launches the task goroutine immediately, so the callbacks must be
 	// non-nil no-ops and the scheduler must be stopped on cleanup (goleak).
 	e.lifecycle.scheduler = NewScheduler(
@@ -97,13 +101,7 @@ func TestWriteProtectWriteOnlyNotScheduled(t *testing.T) {
 	)
 	t.Cleanup(func() { _ = e.lifecycle.scheduler.Stop() })
 
-	e.driverReg.scheduleDriverTags(core.DriverConfig{
-		Name: "plc",
-		Tags: []core.TagConfig{
-			{Name: "readable", Address: "40001", Type: "float32", Interval: "1s"},
-			{Name: "cmd_only", Address: "40002", Type: "float32", Interval: "1s", Protect: "write-only"},
-		},
-	})
+	e.driverReg.scheduleDriverTags(e.driverReg.driverConfigs["plc"])
 
 	s := e.lifecycle.scheduler
 	s.mu.RLock()
@@ -128,7 +126,6 @@ func TestWriteProtectWriteOnlyNotScheduled(t *testing.T) {
 	}
 
 	// The write path still accepts the write-only tag.
-	d := e.driverReg.drivers["plc"].(*recordingDriver)
 	if _, err := e.WriteTag(context.Background(), core.WriteCommand{Driver: "plc", Tag: "cmd_only", Value: 1.0, Type: core.TypeFloat32}); err != nil {
 		t.Fatalf("write-only tag must accept writes: %v", err)
 	}
@@ -167,10 +164,6 @@ func TestTagWriteProtectionReason(t *testing.T) {
 		if !strings.Contains(got, tc.want) {
 			t.Errorf("%s: expected reason containing %q, got %q", tc.tag, tc.want, got)
 		}
-	}
-
-	if !isWriteOnlyTag(tags, "wo") || isWriteOnlyTag(tags, "ro") || isWriteOnlyTag(tags, "absent") {
-		t.Error("isWriteOnlyTag misclassified the tag set")
 	}
 }
 

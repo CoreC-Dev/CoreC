@@ -37,14 +37,3 @@ func tagWriteProtectionReason(tags []core.TagConfig, tagName string) string {
 	}
 	return ""
 }
-
-// isWriteOnlyTag reports whether the named tag is configured write-only.
-// Such tags are skipped when building schedule tasks.
-func isWriteOnlyTag(tags []core.TagConfig, tagName string) bool {
-	for i := range tags {
-		if tags[i].Name == tagName {
-			return tags[i].Protect == "write-only"
-		}
-	}
-	return false
-}
