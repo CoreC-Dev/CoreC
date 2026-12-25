@@ -1,5 +1,3 @@
-# Scheduled code modernization — apply go fix to fixpoint and open a PR
-# when anything changes. The PR runs the normal ci.yml gates.
 name: Modernize
 
 on:
@@ -8,9 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
-  actions: write
+  contents: read
 
 concurrency:
   group: modernize
@@ -18,60 +14,76 @@ concurrency:
 
 jobs:
   modernize:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      patch: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
-
-      - name: Download dependencies
-        run: go mod download
-
-      - name: Apply go fix to fixpoint
-        run: make fix
-
-      - name: Check for changes
+      - name: Modernize and test tracked Go changes
         id: changes
         run: |
-          if [ -z "$(git status --porcelain --untracked-files=all)" ]; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "✅ Already a go fix fixpoint — nothing to modernize."
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            git status --porcelain --untracked-files=all
-            git diff --stat
+          make fix
+          git diff --binary -- '*.go' > "$RUNNER_TEMP/modernize.patch"
+          if [[ -s "$RUNNER_TEMP/modernize.patch" ]]; then
+            make vet fix-check test lint
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Vet + tests + lint
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
         if: steps.changes.outputs.changed == 'true'
-        run: |
-          go vet ./...
-          go test -race -short -timeout 120s ./...
-          make lint
+        with:
+          name: modernize-${{ github.sha }}
+          path: ${{ runner.temp }}/modernize.patch
+          if-no-files-found: error
+      - name: Manual review instructions
+        if: steps.changes.outputs.changed == 'true' && vars.MODERNIZE_CREATE_PR != 'true'
+        run: echo 'Download modernize.patch, review and apply with git apply, then complete AOCI maintenance and open a PR.' >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Open modernization pull request
-        if: steps.changes.outputs.changed == 'true'
+  propose:
+    needs: modernize
+    if: needs.modernize.outputs.patch != '' && vars.MODERNIZE_CREATE_PR == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.modernize.outputs.patch }}
+          merge-multiple: true
+          path: ${{ runner.temp }}
+          digest-mismatch: error
+      - name: Create an immutable bot branch and request review
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          BRANCH="chore/go-fix-modernize"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B "$BRANCH"
-          git add -A
-          git commit -m "refactor: apply scheduled go fix modernization"
-          git push --force origin "$BRANCH"
-          if [ -z "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
-            gh pr create --base main --head "$BRANCH" \
-              --title "refactor: scheduled go fix modernization" \
-              --body "Automated \`go fix ./...\` fixpoint pass from the Modernize workflow. Vet, race tests and pinned lint passed in-workflow; ci.yml is dispatched on this branch for the full gate set."
+          branch="automation/go-fix-$GITHUB_SHA"
+          git apply --index "$RUNNER_TEMP/modernize.patch"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'refactor: apply scheduled go fix modernization'
+          # Never replace a maintainer's changes, even after a failed previous run.
+          remote=$(git ls-remote --heads origin "refs/heads/$branch")
+          if [[ -n "$remote" ]]; then
+            git fetch origin "refs/heads/$branch"
+            git diff --exit-code HEAD FETCH_HEAD
+            test "$(git rev-parse FETCH_HEAD^)" = "$GITHUB_SHA"
           else
-            echo "Existing open PR for $BRANCH updated by force-push."
+            git push origin "HEAD:refs/heads/$branch"
           fi
-          # GITHUB_TOKEN-created PR events do not trigger pull_request
-          # workflows; workflow_dispatch is the supported exception.
-          gh workflow run ci.yml --ref "$BRANCH"
+          existing=$(gh pr list --head "$branch" --base main --state open --json number --jq 'length')
+          if [[ "$existing" == 0 ]]; then
+            gh pr create --base main --head "$branch" --title 'refactor: scheduled go fix modernization' \
+              --body 'Review the go fix patch. Complete Agent index maintenance on the final tree before merging.'
+          fi
+          gh workflow run ci.yml --ref "$branch"
+          gh workflow run agent.yml --ref "$branch"

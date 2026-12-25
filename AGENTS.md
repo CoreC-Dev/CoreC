@@ -19,6 +19,8 @@ CoreC — 工业物联网（IIoT）数据采集与控制核心，Go 实现。南
 
 ## 常用命令
 
+- 全部门禁：`make gates`；同级 Dashboard 安装依赖后运行 `make integration`。
+- Agent 接入：`make agent-doctor` 检查本机 CLI 和 MCP；`make agent-check` 检查漂移。两者都不能代替认知建立与收尾维护，接入方式见 `docs/CI.md`。
 - 构建：`go build -o corec ./cmd/corec`
 - 运行：`./corec -c config.example.yaml`
 - 测试：`go test -race -short ./...`

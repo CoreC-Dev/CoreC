@@ -108,9 +108,16 @@ gates: pre-commit test cover-gate test-gates
 install-hooks:
 	@bash scripts/install-hooks.sh
 
-.PHONY: integration
+.PHONY: integration agent-doctor agent-check
 
 integration:
 	@bash scripts/check-integration.sh
+
+agent-doctor:
+	@node scripts/agent.mjs doctor
+
+agent-check:
+	@node scripts/agent.mjs check
+
 clean:
 	rm -f corec cover.out

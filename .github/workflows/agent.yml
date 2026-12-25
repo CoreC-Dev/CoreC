@@ -1,0 +1,51 @@
+name: Agent verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  aoci:
+    name: AOCI drift (report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check pinned AOCI archive and MCP handshake
+        id: bootstrap
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --location --silent --show-error --retry 2 --max-time 45 \
+            https://github.com/aoci-spec/aoci-code/releases/download/v0.2.6/aoci_0.2.6_linux_amd64.tar.gz -o aoci.tgz
+          echo 'a81e93b371ea76d03f21d3824567f814ca734478cadaa2d0388b495aa6500db7  aoci.tgz' | sha256sum --check --strict
+          tar -xzf aoci.tgz aoci
+          AOCI_BIN="$RUNNER_TEMP/aoci" node "$GITHUB_WORKSPACE/scripts/agent.mjs" doctor
+      - name: Verify without maintaining the index
+        id: check
+        if: steps.bootstrap.outcome == 'success'
+        continue-on-error: true
+        run: AOCI_BIN="$RUNNER_TEMP/aoci" node scripts/agent.mjs check
+      - name: Report independently of business gates
+        if: always()
+        env:
+          BOOTSTRAP: ${{ steps.bootstrap.outcome }}
+          CHECK: ${{ steps.check.outcome }}
+        run: |
+          echo "AOCI (report only): bootstrap=$BOOTSTRAP, check=$CHECK" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$BOOTSTRAP" != success ]]; then
+            echo '::warning::AOCI bootstrap failed; drift was NOT assessed.'
+          elif [[ "$CHECK" != success ]]; then
+            echo '::warning::AOCI check failed. Inspect findings and have a maintainer review the final tree with an Agent. CI does not update cognition.'
+          fi
