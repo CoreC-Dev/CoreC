@@ -6,194 +6,127 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  test:
+  source:
+    if: ${{ !github.event.deleted }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.mod
-
-      - name: Download dependencies
-        run: go mod download
-
-      - name: Run tests
-        run: go test -race -short -timeout 120s ./...
-
-      - name: Vet
-        run: go vet ./...
-
-      - name: Modernization gate (go fix fixpoint)
-        run: make fix-check
-
-      - name: Lint + document gates
-        run: make lint && bash scripts/check-docs.sh
-
-  version-check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version-file: go.mod
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Verify the built binary reports the tag
-        run: |
-          TAG="${GITHUB_REF_NAME#v}"
-          echo "Git tag: v$TAG"
-          if ! [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "❌ Tag '$TAG' is not valid semver (expected vX.Y.Z)"
-            exit 1
-          fi
-          go build -ldflags "-X main.version=$TAG -X github.com/CoreC-Dev/CoreC/hub/route.Version=$TAG" -o /tmp/corec ./cmd/corec
-          REPORTED="$(/tmp/corec -version)"
-          echo "Binary reports: $REPORTED"
-          if [[ "$REPORTED" != "$TAG" ]]; then
-            echo "❌ Version mismatch: tag=$TAG binary=$REPORTED"
-            exit 1
-          fi
-          echo "✅ Version consistency verified: tag=v$TAG, binary reports $REPORTED"
+      - name: Require the pushed tag commit on origin/main
+        run: bash .github/scripts/check-release-source.sh "$GITHUB_REF_NAME" "$GITHUB_SHA"
+
+  quality:
+    needs: source
+    uses: ./.github/workflows/ci.yml
 
   build:
-    needs: [test, version-check]
+    needs: quality
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       matrix:
-        include:
-          # Linux
-          - goos: linux
-            goarch: amd64
-          # Linux ARM64
-          - goos: linux
-            goarch: arm64
-          # Linux ARMv7
-          - goos: linux
-            goarch: arm
-            goarm: "7"
-          # macOS
-          - goos: darwin
-            goarch: amd64
-          - goos: darwin
-            goarch: arm64
-          # Windows
-          - goos: windows
-            goarch: amd64
-          - goos: windows
-            goarch: arm64
-
+        target:
+          - linux-amd64
+          - linux-arm64
+          - linux-arm-arm7
+          - darwin-amd64
+          - darwin-arm64
+          - windows-amd64
+          - windows-arm64
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
 
-      - name: Download dependencies
-        run: go mod download
-
-      - name: Build binary
+      - name: Build release archive
         env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          GOARM: ${{ matrix.goarm }}
-          CGO_ENABLED: 0
-        run: |
-          VERSION=${GITHUB_REF_NAME#v}
+          TARGET: ${{ matrix.target }}
+        run: go run ./.github/scripts/release build "$GITHUB_REF_NAME" dist "$TARGET"
 
-          if [ -n "${{ matrix.goarm }}" ]; then
-            ARM_SUFFIX="-arm${{ matrix.goarm }}"
-          else
-            ARM_SUFFIX=""
-          fi
-
-          BINARY_NAME="corec-v${VERSION}-${{ matrix.goos }}-${{ matrix.goarch }}${ARM_SUFFIX}"
-
-          if [ "${{ matrix.goos }}" = "windows" ]; then
-            EXT=".exe"
-          else
-            EXT=""
-          fi
-
-          echo "Building $BINARY_NAME"
-
-          go build \
-            -ldflags="-s -w \
-              -X main.version=${VERSION} \
-              -X github.com/CoreC-Dev/CoreC/hub/route.Version=${VERSION}" \
-            -o "dist/${BINARY_NAME}${EXT}" \
-            ./cmd/corec
-
-          cd dist
-          cp ../config.example.yaml .
-          cp ../README.md .
-
-          if [ "${{ matrix.goos }}" = "windows" ]; then
-            zip "${BINARY_NAME}.zip" "${BINARY_NAME}${EXT}" config.example.yaml README.md
-            rm -f "${BINARY_NAME}${EXT}"
-          else
-            tar -czf "${BINARY_NAME}.tar.gz" "${BINARY_NAME}${EXT}" config.example.yaml README.md
-            rm -f "${BINARY_NAME}${EXT}"
-          fi
-
-          echo "ASSET_NAME=${BINARY_NAME}" >> "$GITHUB_ENV"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ env.ASSET_NAME }}
+          name: corec-${{ github.ref_name }}-${{ matrix.target }}
           path: dist/*
+          if-no-files-found: error
+          compression-level: 0
 
-  release:
+  verify:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      bundle: ${{ steps.bundle.outputs.artifact-id }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Download all artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          path: artifacts
+          go-version-file: go.mod
 
-      - name: Prepare release files
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: corec-${{ github.ref_name }}-*
+          merge-multiple: true
+          path: dist
+          digest-mismatch: error
+
+      - name: Validate final archives, checksums and Linux amd64 cold start
         run: |
-          mkdir -p release
-          find artifacts -name "*.tar.gz" -exec cp {} release/ \;
-          find artifacts -name "*.zip" -exec cp {} release/ \;
+          set -euo pipefail
+          bash .github/scripts/check-release-source.sh "$GITHUB_REF_NAME" "$GITHUB_SHA"
+          (cd dist && sha256sum ./*.tar.gz ./*.zip > checksums.txt)
+          go run ./.github/scripts/release verify "$GITHUB_REF_NAME" dist
+          bash .github/scripts/changelog.sh "$GITHUB_REF_NAME" > dist/BODY.md
+          for asset in dist/*.tar.gz dist/*.zip dist/checksums.txt; do
+            grep -Fq "/releases/download/$GITHUB_REF_NAME/${asset##*/})" dist/BODY.md || {
+              echo "Missing release link: $asset" >&2
+              exit 1
+            }
+          done
 
-          cd release
-          sha256sum ./*.tar.gz ./*.zip > checksums.txt
-          echo "Release files:"
-          ls -lh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: bundle
+        with:
+          name: verified-release
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
 
-      - name: Generate release body
-        run: |
-          mkdir -p release
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.verify.outputs.bundle }}
+          merge-multiple: true
+          path: release
+          digest-mismatch: error
 
-          bash .github/scripts/changelog.sh "${GITHUB_REF_NAME}" 2>/dev/null > release/BODY.md
-
-          echo "========== Final Release Body =========="
-          cat release/BODY.md
-          echo "========================================"
+      - name: Recheck the verified bundle
+        working-directory: release
+        run: sha256sum --check --strict checksums.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
@@ -202,6 +135,7 @@ jobs:
           name: ${{ github.ref_name }}
           body_path: release/BODY.md
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             release/*.tar.gz
             release/*.zip

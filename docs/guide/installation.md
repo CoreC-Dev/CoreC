@@ -22,13 +22,11 @@ CoreC 是一个纯 Go 单二进制程序，部署非常简单。本章介绍前�
 
 | 项目 | 要求 |
 |:---|:---|
-| Go | **≥ 1.27.3**（`go.mod` 声明的工具链版本） |
+| Go | 不低于所构建源码根目录 `go.mod` 的 `go` 指令所要求的版本 |
 | Git | 任意版本 |
 | Make（可选） | 用于便捷构建命令 |
 
-::: warning Go 版本要求
-CoreC 需要 Go ≥ 1.27.3 工具链。请通过 `go version` 确认。
-:::
+在仓库根目录用 `grep '^go ' go.mod` 查看要求，用 `go version` 核对当前工具链。
 
 ## 方式一：从源码构建
 
@@ -60,7 +58,7 @@ Usage of ./corec:
     	print version and exit
 ```
 
-> 启动横幅在正常启动时打印（`-h` 只输出上面的参数说明）。版本号由构建时 ldflags 注入（`-X main.version=x.y.z`），横幅末尾显示注入的版本，未注入时默认显示 `dev`。
+> 发布构建从同一个 tag 注入命令行和管理 API 的版本。`-version` 与 `GET /version` 的 `version` 字段均不含前缀 `v`；未注入时均为 `dev`。
 
 ### 交叉编译
 
@@ -78,7 +76,7 @@ GOOS=windows GOARCH=amd64 go build -o corec.exe ./cmd/corec
 ```
 
 ::: tip 减小二进制体积
-使用 `-ldflags "-s -w"` 去除调试信息与符号表，实测可将约 22 MB 的二进制压缩到约 15 MB（14.7 MB）。Release 流水线发布的就是这种剥离形态（见 `.github/workflows/release.yml`）：
+使用 `-ldflags "-s -w"` 去除调试信息与符号表。发布构建也使用这两个参数：
 
 ```bash
 go build -ldflags "-s -w" -o corec ./cmd/corec
@@ -100,15 +98,35 @@ import (
 
 ## 方式二：使用预编译二进制
 
-GitHub Release 页面提供预编译二进制（推送 `v*` tag 时由 `.github/workflows/release.yml` 自动构建，覆盖 Linux amd64/arm64/armv7、macOS amd64/arm64、Windows amd64/arm64），打包为 `corec-vX.Y.Z-<os>-<arch>.tar.gz`（Windows 为 `.zip`），内含二进制、`config.example.yaml` 与 README：
+从 [GitHub Releases](https://github.com/CoreC-Dev/CoreC/releases) 的**同一版本**下载目标平台的压缩包和 `checksums.txt`，不要选源码包。文件名中的 `vX.Y.Z` 对应 Release 的 tag。
+
+| 平台 | 压缩包 | 解压后的程序 |
+|:---|:---|:---|
+| Linux x64 / ARM64 | `corec-vX.Y.Z-linux-amd64.tar.gz` / `corec-vX.Y.Z-linux-arm64.tar.gz` | `corec` |
+| Linux ARMv7 | `corec-vX.Y.Z-linux-arm-arm7.tar.gz` | `corec` |
+| macOS Intel / Apple Silicon | `corec-vX.Y.Z-darwin-amd64.tar.gz` / `corec-vX.Y.Z-darwin-arm64.tar.gz` | `corec` |
+| Windows x64 / ARM64 | `corec-vX.Y.Z-windows-amd64.zip` / `corec-vX.Y.Z-windows-arm64.zip` | `corec.exe` |
+
+每个包还包含 `config.example.yaml` 与 `README.md`。以 Linux x64 为例，在**只放本次下载的两个文件**的目录执行（Bash、GNU coreutils）：
 
 ```bash
-# 解压发布包后，赋予执行权限
+set -euo pipefail
+tag=vX.Y.Z  # 替换为实际 tag
+archive="corec-${tag}-linux-amd64.tar.gz"
+test -f "$archive"
+sha256sum --check --strict --ignore-missing checksums.txt
+mkdir unpacked
+tar -xzf "$archive" -C unpacked
+cd unpacked
+# 兼容以压缩包基名命名程序的旧包
+if [[ ! -e corec ]]; then mv -- "${archive%.tar.gz}" corec; fi
 chmod +x corec
-
-# 验证
 ./corec -h
 ```
+
+`--ignore-missing` 跳过未下载的平台；必须看到所选文件校验成功。macOS 可用 `shasum -a 256`，Windows 可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 与清单中对应文件的摘要比对。校验和用于检查完整性，不是发布签名。
+
+旧版 Windows 包可将与 ZIP 同名的 `.exe` 重命名为 `corec.exe`。旧版程序的参数以 `-h` 为准；若没有 `-version`，启动后通过 `GET /version` 核对版本。
 
 预编译二进制已包含全部内置驱动（`modbus-tcp`、`modbus-rtu`、`modbus-rtuovertcp`、`modbus-udp`、`modbus-rtuoverudp`、`modbus-tls`、`s7`、`opcua`）与传输（`mqtt`、`http`、`notify`——多通道告警通知：Slack/Teams/Email/通用 webhook，见 [传输配置](../config/transports.md#notify-传输-告警通知)），开箱即用。
 
@@ -151,23 +169,48 @@ ERROR failed to load config path=config.yaml error="failed to read config file c
 请确保运行目录下有配置文件，或通过 `-c` 显式指定路径。
 :::
 
-### 部署目录结构
+### 仅在本机启用管理 API
 
-目录布局：
+首次安装时，在工作目录创建 `config.yaml`。下面的配置不连接设备或外部服务。保留 `${COREC_API_SECRET}` 占位符，由进程环境提供随机密钥；不要把密钥写进仓库。包内的 `config.example.yaml` 还列出了驱动、传输和规则示例，其监听地址为所有网卡，不能直接当作仅本机配置。
 
-```text
-/opt/corec/
-├── corec              # 二进制
-├── config.yaml        # 配置文件
-├── buffer/            # 离线缓冲目录（启用 global.buffer 时使用）
-└── logs/              # 日志（若外部采集）
+```yaml
+global:
+  api:
+    listen: 127.0.0.1:9090
+    secret: ${COREC_API_SECRET}
 ```
 
-::: tip 离线缓冲
-启用 `global.buffer` 后，传输失败时数据会写入 `buffer.path` 指定目录，待传输恢复后自动回放。
-:::
+前台试运行（Bash、OpenSSL）：
 
-对应的 systemd 服务单元示例：
+```bash
+secret=$(openssl rand -hex 32) && COREC_API_SECRET="$secret" ./corec -c config.yaml
+```
+
+在另一终端[验证安装](#验证安装)。切换到 systemd 前先按 Ctrl+C 停止前台进程。
+
+### Linux：使用 systemd
+
+以下为**首次安装**，使用独立的 `corec` 系统用户和组。在包含程序和上述 `config.yaml` 的目录执行。升级时只替换程序并重启服务，不要重新生成密钥或覆盖已有配置、备份和缓冲数据。
+
+```bash
+set -euo pipefail
+sudo useradd --system --user-group --home-dir /var/lib/corec --no-create-home --shell /usr/sbin/nologin corec
+sudo install -o root -g root -m 0755 corec /usr/local/bin/corec
+sudo install -d -o root -g root -m 0700 /etc/corec
+sudo install -d -o corec -g corec -m 0700 /var/lib/corec /var/lib/corec/buffer
+sudo install -o corec -g corec -m 0600 config.yaml /var/lib/corec/config.yaml
+sudo sh -ec '
+  umask 077
+  set -C
+  secret=$(openssl rand -hex 32)
+  printf "COREC_API_SECRET=%s\n" "$secret" > /etc/corec/corec.env
+'
+```
+
+- `/etc/corec/corec.env` 只允许 root 读写，格式为 `COREC_API_SECRET=密钥`（不加 `export`）。由 systemd 读取，不依赖登录 shell。修改后需重启服务。
+- `/var/lib/corec` 是工作目录和持久数据目录。使用 Dashboard 保存配置时，服务用户需要能写配置文件和同目录下的备份。启用[离线缓冲](../config/global.md)时将 `global.buffer.path` 指向 `/var/lib/corec/buffer` 或其他服务用户可读写的持久目录，检查磁盘空间和权限。
+
+将以下内容保存为 `/etc/systemd/system/corec.service`：
 
 ```ini
 # /etc/systemd/system/corec.service
@@ -177,8 +220,14 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/corec
-ExecStart=/opt/corec/corec -c /opt/corec/config.yaml
+User=corec
+Group=corec
+UMask=0077
+NoNewPrivileges=true
+WorkingDirectory=/var/lib/corec
+EnvironmentFile=/etc/corec/corec.env
+ExecStartPre=/bin/sh -c 'test -n "$$COREC_API_SECRET"'
+ExecStart=/usr/local/bin/corec -c /var/lib/corec/config.yaml
 Restart=on-failure
 RestartSec=5
 KillSignal=SIGTERM
@@ -190,7 +239,11 @@ WantedBy=multi-user.target
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now corec
+sudo systemctl status corec
+sudo journalctl -u corec -n 50 --no-pager
 ```
+
+已配置 `global.api.listen` 时，启动阶段绑定失败会以非零状态退出。若服务反复重启，检查日志、端口占用、密钥和目录权限。未配置 `listen` 时不会启动管理 API。
 
 ## 生产部署的 CORS 姿势
 
@@ -224,33 +277,24 @@ CoreC 管理 API 默认对浏览器开放 CORS：未配置 `global.api.allowed-o
 
 ## 验证安装
 
-完成安装后，使用仓库自带的示例配置快速验证：
+先确认请求会到达目标实例。systemd 部署可用 `systemctl show -p MainPID corec` 和 `sudo ss -ltnp 'sport = :9090'` 核对监听进程。**端口可连不等于新版本启动成功。**
+
+下面的命令适用于上面的回环地址配置（Bash、curl、jq）。`tag` 沿用下载时的值；在新终端执行时先设置为实际发布 tag，源码默认构建则设置 `tag=dev`。
 
 ```bash
-# 复制示例配置
-cp config.example.yaml config.yaml
-
-# 启动（示例配置是仅含 API 的最小引导配置，需通过环境变量提供 secret）
-COREC_API_SECRET=change-me-please ./corec -c config.yaml
+set -euo pipefail
+bin=./corec  # systemd 部署改为 /usr/local/bin/corec
+api=http://127.0.0.1:9090
+: "${tag:?请先设置目标 tag}"
+version=$("$bin" -version)
+test "$version" = "${tag#v}"
+get() { curl --noproxy '*' --max-time 5 -fsS "$api/$1"; }
+get version       | jq -e --arg expected "$version" '.version == $expected'
+get healthz/live  | jq -e '.status == "alive"'
+get healthz/ready | jq -e '.status == "ready"'
 ```
 
-`config.example.yaml` 当前是一份**最小引导配置**：不配置任何驱动、传输与规则，CoreC 以空闲模式启动，操作者随后通过 Dashboard 或 `PUT /configs` 补全配置；文件内还附有注释掉的完整示例（驱动、传输、规则及各变体），取消注释即可启用。
-
-空闲启动时看到如下日志即说明核心与所有插件已成功加载：
-
-```text
-WARN no data source configured — running in idle mode; add a driver, an inbound transport (mqtt data-topic / http webhook-addr), or enable auto-discovery with node.subscribe via the Dashboard
-WARN no transport configured — running in idle mode; add a northbound transport via the Dashboard
-INFO registered drivers types=[modbus-tcp modbus-rtu modbus-rtuovertcp modbus-udp modbus-rtuoverudp modbus-tls s7 opcua]
-INFO registered transports types=[mqtt http notify]
-INFO CoreC engine starting drivers=0 transports=0 rules=0
-INFO CoreC engine started successfully
-INFO CoreC is running config=config.yaml
-```
-
-空管道是一个合法的启动状态（详见 [快速上手](./quickstart.md)）。
-
-> `types=` 列表包含全部 8 个内置驱动类型；列表来自注册表的 map 遍历，每次启动的顺序不固定。
+仅启用 API 的空管道可以就绪。`/healthz/live` 验证进程能响应；`/healthz/ready` 检查引擎就绪状态。就绪失败时查看响应和服务日志，不要把下游短时断连当作进程死亡。
 
 ::: tip 下一步
 安装验证通过后，前往 [快速上手](./quickstart.md) 编写你的第一份最小配置。
