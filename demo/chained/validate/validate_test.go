@@ -12,10 +12,6 @@ import (
 	_ "github.com/CoreC-Dev/CoreC/transport/all"
 )
 
-// Smoke test that all demo scenario configs and the example
-// config parse and validate successfully. The demo configs use
-// ${COREC_API_SECRET} for the API secret, so we set it before loading.
-
 func findModuleRoot(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()
@@ -37,9 +33,10 @@ func findModuleRoot(t *testing.T) string {
 func TestDemoConfigsValid(t *testing.T) {
 	root := findModuleRoot(t)
 
-	// Provide the env var that demo configs reference.
-	os.Setenv("COREC_API_SECRET", "demo-token")
-	defer os.Unsetenv("COREC_API_SECRET")
+	t.Setenv("COREC_API_SECRET", "demo-token")
+	t.Setenv("COREC_COMMAND_SECRET", "demo-command-secret")
+	t.Setenv("COREC_CLOUD_SECRET", "demo-cloud-secret")
+	t.Setenv("WEBHOOK_INGEST_SECRET", "demo-webhook-secret")
 
 	pattern := filepath.Join(root, "demo", "chained", "scenario*", "*.yaml")
 	files, err := filepath.Glob(pattern)
@@ -52,9 +49,13 @@ func TestDemoConfigsValid(t *testing.T) {
 
 	for _, f := range files {
 		rel, _ := filepath.Rel(root, f)
-		if _, err := config.Load(f); err != nil {
-			t.Errorf("demo config %s failed validation: %v", rel, err)
-		}
+		t.Run(rel, func(t *testing.T) {
+			cfg, err := config.Load(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkDemoMQTT(t, filepath.ToSlash(rel), cfg)
+		})
 	}
 }
 

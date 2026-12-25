@@ -31,7 +31,7 @@ drivers:
       slave-id: 1
     tags:
       - { name: temperature, address: "40001", type: float32, interval: 1s }
-      - { name: humidity,    address: "40003", type: uint16,  interval: 1s }
+      - { name: counter,     address: "40003", type: uint16,  interval: 1s }
 
 transports:
   - name: mqtt

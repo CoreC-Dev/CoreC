@@ -282,7 +282,7 @@ docker build -t mock-plc demo/chained/mock-plc
 docker run -p 502:502 mock-plc
 
 # 方式二：直接用 Go 运行
-go run ./demo/chained/mock-plc
+go -C demo/chained/mock-plc run .
 ```
 
 然后将配置中的 `host` 改为 `127.0.0.1`，即可在本地跑通完整链路。

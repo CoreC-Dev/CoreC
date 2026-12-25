@@ -36,9 +36,9 @@ Transport.OnData() ──▶ startDataListener() ──▶ DataBus.Push() ─┘
 | `raw` | 裸数值 | payload 即 value，tag 从 topic 路径提取 |
 
 ::: tip 可运行 Demo
-各场景均有对应的 **Docker Compose 实现**，位于 `demo/chained/scenario1/` ~ `scenario8/`，进入对应目录执行 `docker compose up` 即可看到数据在链上真实流动，详见 [demo/chained/README.md](https://github.com/CoreC-Dev/CoreC/tree/main/demo/chained/README.md)。
+各场景均有对应的 **Docker Compose 实现**，进入相应目录执行 `docker compose up` 即可看到数据在链上流动。场景⑨还提供主备切换与重启重放验收，详见 [demo/chained/README.md](https://github.com/CoreC-Dev/CoreC/tree/main/demo/chained/README.md)。
 
-scenario 3 / 7 的 demo 配置已包含 fail-closed 必填的 `webhook-secret` / `command-secret`（密钥经 compose 环境变量注入，见各场景 `docker-compose.yml`）。scenario 7 的命令下发需要 HMAC-SHA256 签名，其 `docker-compose.yml` 头部附有签名发布命令的完整示例。scenario 8 的 relay 节点 `corec-b.yaml` 尚缺 `command-secret`（见文末示例节说明）。
+scenario 3 / 7 的 demo 配置已包含 fail-closed 必填的 `webhook-secret` / `command-secret`（密钥经 compose 环境变量注入，见各场景 `docker-compose.yml`）。scenario 7 的命令下发需要 HMAC-SHA256 签名，其 `docker-compose.yml` 头部附有签名发布命令的完整示例。
 :::
 
 ## 场景一：纯订阅转发（协议网关）
@@ -320,16 +320,16 @@ transports:
     settings:
       broker: tcp://broker:1883
       topic-template: "cloud/{{.Driver}}/{{.Tag}}"
-      data-topic: "edgeA/#"                # 收 A 的数据
+      data-topic: "edgeA/plc/#"            # 只收 PLC 数据，不接收转发的命令
       command-topic: "cloud/commands/#"    # 收云端的命令
       command-secret: "${COREC_CLOUD_SECRET}"     # 云端命令的验证密钥
-      command-forward-topic: "edgeA/commands/#"   # 转发命令到 A
+      command-forward-topic: "edgeA/commands/plc/temperature"   # 发布到 A 订阅的具体主题
       command-forward-secret: "${COREC_COMMAND_SECRET}"  # 转发命令的 HMAC 签名密钥（与 A 的 command-secret 同值）
       parser: { type: default }
 ```
 
 ::: warning command-topic 必须 fail-closed 配对 command-secret
-配置了 `command-topic` 而不配 `command-secret` 时，MQTT 传输**拒绝启动**——否则任何能向该主题发布消息的客户端都能注入 PLC 写命令。命令载荷需携带 `timestamp` 与 `X-Signature`（`hex(HMAC-SHA256(secret, 签名载荷))`），生成方法见[传输配置](../config/transports.md#命令认证与防重放)。
+非空的 `command-topic` 必须配套 `command-secret`，否则 MQTT 传输**拒绝启动**。本例的命令载荷携带 `timestamp` 与 `X-Signature`（`hex(HMAC-SHA256(secret, 签名载荷))`），生成方法见[传输配置](../config/transports.md#命令认证与防重放)。
 :::
 
 ::: tip 命令跨实例透传
@@ -342,7 +342,7 @@ CoreC-B（中继节点）通过 `command-topic` 收到云端命令后，如果**
 4. 下游节点 A 通过 `command-topic` 收到转发的命令，用自己的 `command-secret` 验证签名后执行写入
 
 **配置要点**：
-- `command-forward-topic`：转发命令的目标 topic（通常是下游节点的 `command-topic`）
+- `command-forward-topic`：发布到下游 `command-topic` 订阅过滤器匹配的具体主题，不能包含 `+` 或 `#`。例如云端发布到 `cloud/commands/plc/temperature`，B 转发到 `edgeA/commands/plc/temperature`，由 A 的 `edgeA/commands/#` 匹配。
 - `command-forward-secret`：签名密钥，使用环境变量 `${COREC_COMMAND_SECRET}`，取值与下游节点 A 的 `command-secret` 一致
 - 如果所有 forwarder 都失败（或未配置），命令进入死信队列（`GET /write/failed` 可查）
 :::
@@ -367,9 +367,9 @@ CoreC-B（中继节点）通过 `command-topic` 收到云端命令后，如果**
 |:---|:---|:---|
 | `broker` | MQTT broker 地址 | ✅ |
 | `topic-template` | 发数据的 topic 模板 | 有默认值 ² |
-| `command-topic` | 收写命令的 topic | 可选 ²（配置时必须同时配置 `command-secret`，否则传输拒绝启动） |
-| `command-secret` | 命令消息 HMAC-SHA256 认证密钥 | 条件必填（配了 `command-topic` 就必填） |
-| `command-forward-topic` | 转发命令到下游的 topic（命令透传） | 可选 |
+| `command-topic` | 命令订阅过滤器 | 可选 ²（`""` 表示不订阅命令） |
+| `command-secret` | 命令消息 HMAC-SHA256 认证密钥 | `command-topic` 非空时必填 |
+| `command-forward-topic` | 转发命令到下游的具体发布主题，不支持通配符 | 可选 |
 | `command-forward-secret` | 转发命令的 HMAC 签名密钥 | 可选 |
 | `data-topic` | 收数据的 topic（开启链式核心） | 可选 ² |
 | `parser` | 数据解析器；未配置时默认 `{ type: default }`（CoreC→CoreC JSON）。第三方格式需显式配置 `jsonpath` / `raw` | 可选 ² |
@@ -443,7 +443,7 @@ node:
 | 字段 | 自动生成值 | 条件 |
 |:---|:---|:---|
 | `topic-template` | <code v-pre>topo/{node-id}/data/{{.Driver}}/{{.Tag}}</code> | MQTT transport 未显式配置时 |
-| `command-topic` | `topo/{node-id}/cmd/#`（此时必须同时配置 `command-secret`，否则 MQTT 传输拒绝启动） | MQTT transport 未显式配置时 |
+| `command-topic` | `topo/{node-id}/cmd/#`（需配 `command-secret`） | MQTT transport 省略该字段时；显式设为 `""` 则不订阅命令 |
 | `parser` | `{ type: default }` | 有 `data-topic` 但未配 parser 时 |
 | forward rule | `match: ALL → first transport` | 无 rules 时 |
 
@@ -485,12 +485,14 @@ transports:
     type: mqtt
     settings:
       broker: tcp://broker:1883
+      command-topic: ""                 # 仅接收数据
       # data-topic 不写 → 自动发现上游
 
   - name: mqtt-3rdparty         # 第三方数据通道（手动配置）
     type: mqtt
     settings:
       broker: tcp://broker:1883
+      command-topic: ""
       data-topic: "lora/+/up"           # 保留：第三方订阅
       parser:                            # 保留：第三方解析
         type: jsonpath
@@ -502,4 +504,4 @@ transports:
 
 ### 示例
 
-参见 `demo/chained/scenario8/`：与 scenario2 相同的拓扑，但使用自动发现替代手动 topic 配置。注意该 demo 的 relay 节点 `corec-b.yaml` 未设 `command-secret`，而自动生成的 `command-topic` 需配套密钥——复跑前为 B 补 `command-secret`，或显式写入空的 `command-topic: ""` 以跳过命令通道（A 已配置）。
+参见 `demo/chained/scenario8/`：A 自动生成发布主题和命令订阅过滤器，命令由 `command-secret` 验签。B 通过心跳发现 A 的数据主题，只转发温度和计数器数据，`mqtt-in`、`mqtt-out` 都显式设置 `command-topic: ""`。

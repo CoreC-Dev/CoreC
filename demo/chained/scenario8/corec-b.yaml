@@ -26,6 +26,7 @@ transports:
     type: mqtt
     settings:
       broker: tcp://broker:1883
+      command-topic: ""  # Data only; don't auto-subscribe to commands.
       # data-topic: OMITTED → auto-discovered from edge-A's heartbeat
       # parser:    OMITTED → auto-set to default (CoreC→CoreC JSON)
 
@@ -33,6 +34,7 @@ transports:
     type: mqtt
     settings:
       broker: tcp://broker:1883
+      command-topic: ""
       topic-template: "cloud/{{.Driver}}/{{.Tag}}"   # explicit: subscriber expects this
 
 rules:

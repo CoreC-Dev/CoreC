@@ -1,8 +1,6 @@
 # Scenario 7: CoreC-B (relay — data uplink, command downlink from cloud)
-# Subscribes edgeA/# for data uplink, forwards to cloud/...
-# Listens on cloud/commands/# for commands; commands targeting drivers this
-# node does not have are re-signed and forwarded to edgeA/commands/# (multi-hop
-# command passthrough, see docs/guide/chained-core.md scenario 7).
+# Subscribes to edgeA/plc/# for data, excluding forwarded commands.
+# Commands received on cloud/commands/# are re-signed for CoreC-A.
 global:
   log-level: info
   api:
@@ -17,13 +15,13 @@ transports:
     settings:
       broker: tcp://broker:1883
       topic-template: "cloud/{{.Driver}}/{{.Tag}}"
-      data-topic: "edgeA/#"
+      data-topic: "edgeA/plc/#"
       command-topic: "cloud/commands/#"
       # Cloud→relay commands are signed with the cloud secret.
       command-secret: "${COREC_CLOUD_SECRET}"
       # Relay→edge forwards must be verifiable by CoreC-A: forward-secret
       # must equal A's command-secret.
-      command-forward-topic: "edgeA/commands/#"
+      command-forward-topic: "edgeA/commands/plc/temperature"
       command-forward-secret: "${COREC_COMMAND_SECRET}"
       parser: { type: default }
 

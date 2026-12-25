@@ -31,7 +31,7 @@ PLC ──modbus──▶ CoreC-A ──MQTT(自动)──▶ CoreC-B ──MQTT
 ## 核心原则：显式优先，省略自动填
 
 - 你写的字段原样使用（如 B 的 `topic-template: "cloud/..."`）
-- 你省略的字段自动生成
+- A 省略 `command-topic`，用 `command-secret` 验证自动生成的命令通道。B 只做数据上行，`mqtt-in`、`mqtt-out` 均显式设置 `command-topic: ""`，不订阅命令。
 - 没有 `node:` 段的现有配置完全不受影响
 
 ## 运行
@@ -40,8 +40,8 @@ PLC ──modbus──▶ CoreC-A ──MQTT(自动)──▶ CoreC-B ──MQTT
 docker compose up --build
 ```
 
-订阅者应看到：
+订阅者应看到温度和模拟 PLC 的自增计数器（`40003`）：
 ```
 cloud/plc/temperature {"driver":"plc","tag":"temperature","value":25.5,...}
-cloud/plc/humidity    {"driver":"plc","tag":"humidity","value":60,...}
+cloud/plc/counter     {"driver":"plc","tag":"counter","value":60,...}
 ```
