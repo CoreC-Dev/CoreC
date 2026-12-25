@@ -179,17 +179,13 @@ type WriteCommand struct {
 	Value  any      `json:"value"`
 	Type   DataType `json:"type"`
 
-	// Source records where the command originated: "api" for direct
-	// HTTP writes (POST /write) and "command" for reverse-path commands
-	// arriving via a transport command channel. It is stamped by the
-	// trust boundary (the route handler / the engine command listener),
-	// never trusted from client payloads, so the write audit history
-	// cannot be mislabeled by an external sender. Omitted when empty.
+	// Source is stamped after decoding, never trusted from the payload.
+	// The HTTP handlers set "api" for POST /write and "api-batch" for each
+	// POST /write/batch item. The transport command listener sets "command".
 	Source string `json:"source,omitempty"`
 
-	// Remote records the network address of the caller for
-	// API-originated writes (r.RemoteAddr()). Reverse-path commands have
-	// no meaningful peer address and leave it empty. Omitted when empty.
+	// Remote is set from r.RemoteAddr for single and batch HTTP writes.
+	// It is not a trusted peer address on the transport command channel.
 	Remote string `json:"remote,omitempty"`
 
 	// Raw requests a raw-device-value write: the driver skips the inverse

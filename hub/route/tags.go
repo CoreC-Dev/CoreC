@@ -195,11 +195,8 @@ func getFailedWrites(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// batchWriteRequest is the body of POST /write/batch: a list of
-// WriteCommands. Commands run sequentially and each
-// carries its own outcome — a partial failure never aborts the rest
-// and every attempt lands in the audit history and (on exhaustion)
-// the dead letter queue, exactly like single writes.
+// batchWriteRequest is the body of POST /write/batch. Each command runs
+// once and gets its own audit entry, even if an earlier command failed.
 type batchWriteRequest struct {
 	Writes []core.WriteCommand `json:"writes"`
 }
@@ -249,6 +246,7 @@ func batchWrite(w http.ResponseWriter, r *http.Request) {
 	results := make([]core.WriteResult, len(req.Writes))
 	succeeded := 0
 	for i, cmd := range req.Writes {
+		// Neither provenance field may come from the decoded batch item.
 		cmd.Source = "api-batch"
 		cmd.Remote = r.RemoteAddr
 		res, err := da.WriteTag(r.Context(), cmd)

@@ -460,6 +460,17 @@ GET /write/history?since={rfc3339}&limit={n}
 {
   "writes": [
     {
+      "timestamp": "2024-09-08T10:30:01Z",
+      "driver": "plc1",
+      "device": "",
+      "tag": "target_speed",
+      "value": 3000,
+      "type": "int32",
+      "success": true,
+      "source": "api-batch",
+      "remote": "192.168.1.50:53413"
+    },
+    {
       "timestamp": "2024-09-08T10:30:00.123456789Z",
       "driver": "plc1",
       "device": "192.168.1.10",
@@ -482,7 +493,7 @@ GET /write/history?since={rfc3339}&limit={n}
       "source": "command"
     }
   ],
-  "count": 2
+  "count": 3
 }
 ```
 
@@ -499,11 +510,11 @@ GET /write/history?since={rfc3339}&limit={n}
 | `success` | bool | 该次尝试是否成功 |
 | `error` | string | 失败信息（仅失败时出现） |
 | `source` | string | 写来源：`api`（`POST /write` 直写）、`api-batch`（`POST /write/batch` 批量写，逐条各记一条）或 `command`（反向流指令，即 MQTT/HTTP 命令通道触发的写） |
-| `remote` | string | `source=api` / `api-batch` 时为调用方网络地址（`r.RemoteAddr`）；`source=command` 时省略（无对端地址） |
+| `remote` | string | `source=api` / `api-batch` 时为调用方网络地址（`r.RemoteAddr`）；命令通道不提供可信对端地址，此字段为空时省略 |
 | `raw` | bool | `true` 表示该写跳过了 scale/offset 反演（记录的 `value` 即设备原始值）；默认省略（`value` 为工程值） |
 
-::: info 审计来源不可伪造
-`source` 与 `remote` 由服务端在信任边界处写入：`POST /write` 在解码请求体**之后**统一盖章 `source="api"` + 调用方地址；引擎命令监听器对每条来自传输通道的指令统一盖章 `source="command"`。请求体或指令载荷中携带的同名字段一律被覆盖，外部输入无法污染审计历史。
+::: info 审计来源
+同一页可同时包含三种来源。HTTP 处理器在解码后覆盖请求中的 `source` 和 `remote`：`POST /write` 标记为 `api`，`POST /write/batch` 的每一项标记为 `api-batch`，地址均取自 `r.RemoteAddr`。批量写入即使全部失败（`422`），每次尝试也分别留痕。引擎命令监听器将传输通道收到的指令统一标记为 `command`。
 :::
 
 ::: warning 历史边界

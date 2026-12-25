@@ -225,12 +225,11 @@ type WriteAuditEntry struct {
 	Type      DataType  `json:"type"`
 	Success   bool      `json:"success"`
 	Error     string    `json:"error,omitempty"`
-	// Source is the write's origin: "api" (direct HTTP write) or
-	// "command" (reverse-path command from a transport). Always set by
-	// the engine on recorded entries.
+	// Source identifies the write path: "api" (POST /write), "api-batch"
+	// (one attempt per POST /write/batch item) or "command" (transport).
 	Source string `json:"source"`
-	// Remote is the caller's network address for API-originated writes;
-	// empty for transport-originated commands.
+	// Remote is the HTTP caller's address for api and api-batch writes.
+	// The command channel supplies no verified peer address.
 	Remote string `json:"remote,omitempty"`
 	// Raw records whether the write bypassed the scale/offset inverse
 	// transform (WriteCommand.Raw), so the compliance trail shows whether
