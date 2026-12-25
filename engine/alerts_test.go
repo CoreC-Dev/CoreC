@@ -175,35 +175,29 @@ func TestAlertRegistryCap(t *testing.T) {
 // fired event before the cleared events of the alerts it evicted.
 func TestAlertRegistryOverflowOrderIsFiredFirst(t *testing.T) {
 	am := newAlertManager(time.Hour)
+	defer am.stop()
 	ch, unsub := am.subscribe()
 	defer unsub()
 	rule := testAlertRule{"flood-order"}
 
-	go func() {
-		for i := 0; i <= alertRegistryCap; i++ {
-			am.record(rule, alertPoint(fmt.Sprintf("d%d", i), "t", 1))
-		}
-	}()
-
-	// Stream until a fired event is immediately followed by a cleared one —
-	// the overflow boundary. Publishing and draining run concurrently so the
-	// bounded subscriber channel does not drop mid-flood.
-	lastType := ""
-	readOne := func() core.AlertEvent {
-		select {
-		case ev := <-ch:
-			return ev
-		case <-time.After(2 * time.Second):
-			t.Fatalf("timed out waiting for events; last type = %q", lastType)
-			return core.AlertEvent{}
+	// Both stream buffers can drop events. Drain each seed before adding the next.
+	const timeout = 2 * time.Second
+	for i := range alertRegistryCap {
+		driver := fmt.Sprintf("d%d", i)
+		am.record(rule, alertPoint(driver, "t", 1))
+		ev := drainEvents(t, ch, 1, timeout)[0]
+		if ev.Type != core.AlertFired || ev.Alert.Driver != driver {
+			t.Fatalf("seed event = %+v, want fired for %s", ev, driver)
 		}
 	}
-	for {
-		ev := readOne()
-		if lastType == string(core.AlertFired) && ev.Type == core.AlertCleared {
-			return // fired came before cleared
-		}
-		lastType = string(ev.Type)
+
+	am.record(rule, alertPoint("overflow", "t", 1))
+	events := drainEvents(t, ch, 2, timeout)
+	if ev := events[0]; ev.Type != core.AlertFired || ev.Alert.Driver != "overflow" {
+		t.Fatalf("first overflow event = %+v, want fired for overflow", ev)
+	}
+	if ev := events[1]; ev.Type != core.AlertCleared || ev.Alert.Driver == "overflow" {
+		t.Fatalf("second overflow event = %+v, want cleared for an existing alert", ev)
 	}
 }
 
