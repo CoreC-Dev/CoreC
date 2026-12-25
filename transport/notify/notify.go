@@ -111,20 +111,30 @@ func (t *NotifyTransport) Publish(ctx context.Context, point core.DataPoint) err
 		return errNotInitialized
 	}
 	if clientCtx != nil {
+		if err := clientCtx.Err(); err != nil {
+			return err
+		}
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(clientCtx, 10*time.Second)
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
+		stop := context.AfterFunc(clientCtx, cancel)
+		defer stop()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	ruleKey := point.Metadata["rule"]
 	if ruleKey == "" {
 		ruleKey = point.Tag
 	}
-	if cd != nil && !cd.allow(ruleKey) {
+	reserved := time.Now()
+	if !cd.reserve(ruleKey, reserved) {
 		return nil // suppressed by cooldown
 	}
 
 	if err := sender.send(ctx, point); err != nil {
+		cd.release(ruleKey, reserved)
 		t.failed.Add(1)
 		return err
 	}
@@ -135,16 +145,20 @@ func (t *NotifyTransport) Publish(ctx context.Context, point core.DataPoint) err
 	return nil
 }
 
-// PublishBatch sends each point individually. A single failure does not
-// abort the batch; the last error is returned.
+// PublishBatch reports failed indexes so successful notifications are not retried.
 func (t *NotifyTransport) PublishBatch(ctx context.Context, points []core.DataPoint) error {
+	var failed []int
 	var lastErr error
 	for i := range points {
 		if err := t.Publish(ctx, points[i]); err != nil {
+			failed = append(failed, i)
 			lastErr = err
 		}
 	}
-	return lastErr
+	if lastErr != nil {
+		return &core.BatchPublishError{Failed: failed, Err: lastErr}
+	}
+	return nil
 }
 
 // OnCommand returns nil — notify is a pure out-direction transport.

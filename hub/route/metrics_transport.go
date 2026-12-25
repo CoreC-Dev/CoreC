@@ -22,6 +22,25 @@ func writeTransportMetrics(b *strings.Builder, transportStats map[string]core.Tr
 			promEscape(name), promEscape(t.Type), t.Published)
 	}
 
+	writePromHeader(b, "corec_transport_delivery_points_total", "counter", "Points by primary route and delivery stage since registration; stages overlap")
+	for _, name := range names {
+		d := transportStats[name].Delivery
+		if d == nil {
+			continue
+		}
+		for _, stage := range []struct {
+			name   string
+			points uint64
+		}{
+			{"enqueued", d.Enqueued}, {"primary", d.Primary},
+			{"fallback_attempted", d.FallbackAttempted}, {"fallback_delivered", d.FallbackDelivered},
+			{"buffered", d.Buffered}, {"replayed", d.Replayed}, {"dropped", d.Dropped},
+		} {
+			fmt.Fprintf(b, "corec_transport_delivery_points_total{transport=\"%s\",stage=%q} %d\n",
+				promEscape(name), stage.name, stage.points)
+		}
+	}
+
 	writePromHeader(b, "corec_transport_failed_total", "counter", "Total publish failures for this transport")
 	for _, name := range names {
 		t := transportStats[name]

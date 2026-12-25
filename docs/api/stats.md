@@ -81,7 +81,7 @@ GET /stats
 | `transports` | int | 已注册传输数量 |
 | `rules` | int | 已注册规则数量 |
 | `total_read` | uint64 | 全局累计读取次数 |
-| `total_publish` | uint64 | 全局累计发布次数 |
+| `total_publish` | uint64 | 传输返回成功的累计点数，包括主传输、备用传输和离线回放；入队不计入 |
 | `total_errors` | uint64 | 全局累计错误次数 |
 | `total_dropped` | uint64 | 全局累计丢弃数（数据总线驱逐 + 慢订阅者 + 日志事件的合计，见下文详解） |
 | `points_per_sec` | float64 | 近 60 秒滑动窗口的每秒数据点吞吐速率；采集停止超过 1 分钟后归零 |
@@ -168,6 +168,25 @@ bad-quality 丢弃策略（`on-bad-quality: drop`）**不计入** `total_dropped
 | `last_publish` | string (RFC 3339) | 最近一次发布时间 |
 | `queue_size` | int | 当前待发送队列长度 |
 | `dropped_commands` | uint64 | 命令通道满时丢弃的写命令数（非零表示持续命令背压） |
+| `delivery` | object，可选 | 以该传输为主路由的交付统计，非物理连接计数 |
+
+### 路由交付统计
+
+`GET /transports`、`GET /transports/{name}` 与 `/stats` 使用相同的 `delivery` 结构。`since` 为主路由注册时间，重新注册或重启后重新计数。`fallback` 为可选的备用传输名称。各阶段单位都是**点**，并非批次：
+
+| 字段 / `stage` | 含义 |
+|:---|:---|
+| `enqueued` | 主路由批量器已接收，逐点同步发布不计入 |
+| `primary` | 主传输返回成功，不含离线回放 |
+| `fallback_attempted` | 主传输失败后交给备用传输尝试的点数 |
+| `fallback_delivered` | 备用传输返回成功，记在主路由名下 |
+| `buffered` | 写入离线缓冲成功的累计点数，并非当前积压 |
+| `replayed` | 从离线缓冲回放成功，可包含重启前写入的点 |
+| `dropped` | 未获确认且未能保留的点，包括批量队列驱逐、未配置缓冲、写盘失败及可归属到当前路由的磁盘驱逐 |
+
+`events` 是可选的近期事件序列，按发生顺序列出 `at`、`kind`、`points`。主路由失败或恢复时记录 `primary_failed` / `primary_recovered`，另有 `fallback_delivered`、`fallback_failed`、`buffered`、`replayed`、`dropped`。相邻同类事件可合并到最后一个时间戳。`GET /diagnostics/snapshot?include=transport_status` 的 `values.delivery` 按请求时间窗筛选事件，不裁剪累计计数。
+
+阶段相互重叠，不能相加推算采集总量，也不能从 `buffered - replayed` 推算积压。`dropped` 不含 DataBus 丢弃或入站写命令，零值不证明端到端零丢失。成功以传输返回值为准，不保证下游业务入库，也不排除确认丢失造成的重复。
 
 ---
 
@@ -214,6 +233,7 @@ curl http://localhost:9090/metrics \
 |:---|:---|:---|:---|
 | `corec_transport_published_total` | counter | `transport`, `type` | 该传输累计发布消息数 |
 | `corec_transport_failed_total` | counter | `transport` | 该传输累计发布失败数 |
+| `corec_transport_delivery_points_total` | counter | `transport`, `stage` | 主路由注册以来各交付阶段累计点数，`stage` 同上表 |
 | `corec_transport_received_total` | counter | `transport` | 该传输累计入站数据点数 |
 | `corec_transport_queue_size` | gauge | `transport` | 当前待发送队列长度 |
 | `corec_transport_connected` | gauge | `transport` | 1=已连接，0=其他状态 |
@@ -228,7 +248,7 @@ curl http://localhost:9090/metrics \
 | `corec_bad_quality_dropped_total` | counter | `on-bad-quality: drop` 策略丢弃数 |
 | `corec_offline_buffer_pending` | gauge | 离线缓冲中等待回放的批次数 |
 | `corec_offline_buffer_drained_total` | counter | 离线缓冲累计成功回放批次数 |
-| `corec_offline_buffer_pushed_total` | counter | 重试耗尽后累计写入离线缓冲的批次数 |
+| `corec_offline_buffer_pushed_total` | counter | 累计成功写入离线缓冲的批次数 |
 | `corec_offline_buffer_bytes` | gauge | 离线缓冲占用磁盘字节数 |
 | `corec_offline_buffer_evicted_total` | counter | 缓冲满时被驱逐的最旧批次数 |
 | `corec_flush_batches_dropped_total` | counter | 异步批冲刷队列因持续背压丢弃的满批数 |

@@ -45,6 +45,7 @@ type batcherRetryPolicy struct {
 	// retryCount is the number of publish retries after the first
 	// attempt (TransportConfig.RetryCount).
 	retryCount int
+	route      *deliveryRoute
 
 	// shutdownBudget bounds flushFinal, the shutdown flush: the fresh
 	// context it publishes under carries this timeout. When the budget
@@ -106,7 +107,7 @@ type batcherBufferState struct {
 
 // transportBatcher wraps a Transport to provide batch buffering,
 // periodic flush, and retry with exponential backoff. When an
-// OfflineBuffer is configured, batches that exhaust all retries are
+// OfflineBuffer is configured, points unconfirmed by both legs are
 // persisted to disk and replayed by a background drain goroutine
 // once the transport recovers.
 type transportBatcher struct {
@@ -234,11 +235,7 @@ func (b *transportBatcher) stop() {
 	b.buf.stopped.Store(true)
 	b.buf.mu.Unlock()
 
-	// Stop the periodic flush/drain loops first and wait for them to
-	// exit so they don't race with the final flush. On shutdown the
-	// flushLoop drains every batch still queued in flushBatches before
-	// returning, so nothing enqueued before the stopped flag was set can
-	// be left behind.
+	// The final flush owns the queue after the loops exit.
 	if b.cancel != nil {
 		b.cancel()
 	}
@@ -251,9 +248,8 @@ func (b *transportBatcher) stop() {
 // flushLoop consumes full batches from flushBatches (enqueued by publish()
 // when the buffer fills) and periodically flushes any partial buffer when
 // a flush interval is configured. All flushes run on this goroutine so the
-// publishing worker is never blocked by PublishBatch latency. On shutdown
-// (ctx cancelled) it drains any remaining pending batches before exiting so
-// no in-flight batch is silently lost.
+// publishing worker is never blocked by PublishBatch latency. On
+// cancellation, stop owns the remaining queue.
 func (b *transportBatcher) flushLoop() {
 	var ticker *time.Ticker
 	var tickerC <-chan time.Time
@@ -265,10 +261,6 @@ func (b *transportBatcher) flushLoop() {
 	for {
 		select {
 		case <-b.ctx.Done():
-			// Drain any remaining pending batches so shutdown does not
-			// lose in-flight data. publishWithRetryAndBuffer will persist
-			// failed batches to the offline buffer when configured.
-			b.drainFlushBatches()
 			return
 		case batch := <-b.buf.flushBatches:
 			b.retry.publishWithRetryAndBuffer(b.ctx, batch)
@@ -285,12 +277,9 @@ func (b *transportBatcher) flushLoop() {
 	}
 }
 
-// drainFlushBatches processes all batches currently queued in flushBatches.
-// Called during shutdown so no enqueued batch is dropped. It uses the
-// batcher context (already cancelled) which causes publishWithRetryAndBuffer
-// to persist batches to the offline buffer instead of attempting network I/O.
+// drainFlushBatches processes queued batches before the periodic partial flush.
 func (b *transportBatcher) drainFlushBatches() {
-	for {
+	for b.ctx.Err() == nil {
 		select {
 		case batch := <-b.buf.flushBatches:
 			b.retry.publishWithRetryAndBuffer(b.ctx, batch)
@@ -337,8 +326,11 @@ func (b *transportBatcher) drainOnce() {
 		timeoutCtx, cancel := context.WithTimeout(baseCtx, defaultPublishTimeout)
 		defer cancel()
 		err := b.transport.PublishBatch(timeoutCtx, points)
-		if err == nil && b.onPublish != nil {
-			b.onPublish(len(points))
+		if delivered := len(points) - len(failedPoints(points, err)); delivered > 0 {
+			b.retry.route.record(core.DeliveryReplayed, delivered)
+			if b.onPublish != nil {
+				b.onPublish(delivered)
+			}
 		}
 		return err
 	})
@@ -386,6 +378,7 @@ func (b *transportBatcher) publish(ctx context.Context, point core.DataPoint) er
 
 	b.buf.buffer = append(b.buf.buffer, point)
 	if len(b.buf.buffer) < b.buf.batchSize {
+		b.retry.route.enqueued()
 		return nil
 	}
 	fullBatch := b.buf.buffer
@@ -396,12 +389,14 @@ func (b *transportBatcher) publish(ctx context.Context, point core.DataPoint) er
 	// and count the drop for observability.
 	select {
 	case b.buf.flushBatches <- fullBatch:
+		b.retry.route.enqueued()
 		return nil
 	default:
 	}
 	select {
 	case evicted := <-b.buf.flushBatches:
 		b.buf.flushBatchesDropped.Add(1)
+		b.retry.route.record(core.DeliveryDropped, len(evicted))
 		slog.Warn("batcher flush queue full, evicting oldest pending batch",
 			"transport", b.transport.Name(),
 			"evicted_batch_size", len(evicted),
@@ -413,8 +408,11 @@ func (b *transportBatcher) publish(ctx context.Context, point core.DataPoint) er
 	// the caller can try a fallback transport.
 	select {
 	case b.buf.flushBatches <- fullBatch:
+		b.retry.route.enqueued()
 		return nil
 	default:
+		// Only the caller's own point can be recovered by the caller.
+		b.retry.route.record(core.DeliveryDropped, len(fullBatch)-1)
 		b.buf.flushBatchesDropped.Add(1)
 		slog.Warn("batcher flush queue still full, dropping new batch",
 			"transport", b.transport.Name(),
@@ -455,20 +453,17 @@ func (b *transportBatcher) flush() {
 // falls through to persisting the batch to the offline buffer (or logging
 // the drop when no buffer is configured).
 func (b *transportBatcher) flushFinal() {
-	b.buf.mu.Lock()
-	if len(b.buf.buffer) == 0 {
-		b.buf.mu.Unlock()
-		return
-	}
-	batch := b.buf.buffer
-	b.buf.buffer = make([]core.DataPoint, 0, b.buf.batchSize)
-	b.buf.mu.Unlock()
-
+	// Share one shutdown budget across queued full batches and the tail.
 	ctx, cancel := context.WithTimeout(context.Background(), b.retry.shutdownBudget)
 	defer cancel()
-
-	// Result is ignored: on success the batch is published; on failure
-	// publishWithRetryAndBuffer already persisted it to the offline
-	// buffer (or logged the drop when no buffer is configured).
-	b.retry.publishWithRetryAndBuffer(ctx, batch)
+	for len(b.buf.flushBatches) > 0 {
+		b.retry.publishWithRetryAndBuffer(ctx, <-b.buf.flushBatches)
+	}
+	b.buf.mu.Lock()
+	batch := b.buf.buffer
+	b.buf.buffer = nil
+	b.buf.mu.Unlock()
+	if len(batch) > 0 {
+		b.retry.publishWithRetryAndBuffer(ctx, batch)
+	}
 }

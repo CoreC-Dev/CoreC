@@ -50,6 +50,8 @@ func (r *engineRuntime) Start(ctx context.Context, config *core.Config) error {
 	r.eng.driverReg.drivers = make(map[string]core.Driver)
 	r.eng.transportMgr.transports = make(map[string]core.Transport)
 	r.eng.transportMgr.batchers = make(map[string]*transportBatcher)
+	r.eng.transportMgr.routes = make(map[string]*deliveryRoute)
+	r.eng.transportMgr.offlineBuffer = nil
 	r.eng.transportMgr.transportCancels = make(map[string]context.CancelFunc)
 	r.eng.driverReg.tagGroups = make(map[string]map[string]string)
 	r.eng.mu.Unlock()
@@ -73,7 +75,10 @@ func (r *engineRuntime) Start(ctx context.Context, config *core.Config) error {
 		if err != nil {
 			slog.Error("failed to initialize offline buffer, continuing without it", "error", err)
 		} else {
+			ob.onEvict = r.eng.transportMgr.recordEviction
+			r.eng.mu.Lock()
 			r.eng.transportMgr.offlineBuffer = ob
+			r.eng.mu.Unlock()
 			slog.Info("offline buffer enabled",
 				"path", config.Global.Buffer.Path,
 				"max-size", config.Global.Buffer.MaxSize,
@@ -294,6 +299,7 @@ func (r *engineRuntime) rollbackStart() {
 	r.eng.driverReg.drivers = make(map[string]core.Driver)
 	r.eng.transportMgr.transports = make(map[string]core.Transport)
 	r.eng.transportMgr.batchers = make(map[string]*transportBatcher)
+	r.eng.transportMgr.routes = make(map[string]*deliveryRoute)
 	r.status = core.EngineStatusStopped
 	r.eng.mu.Unlock()
 

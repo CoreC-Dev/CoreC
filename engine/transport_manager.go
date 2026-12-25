@@ -11,15 +11,15 @@ import (
 )
 
 // transportManager groups the northbound transport concern: the live
-// transport map, the transport configs (for fallback lookups), the
+// transport map, primary delivery routes, the
 // per-transport batchers, the per-transport listener cancellers, and the
 // shared offline buffer. CoreCEngine keeps thin forwarders to this
 // role so the
 // core.TransportManager method set is unchanged.
 type transportManager struct {
-	transports   map[string]core.Transport
-	transportCfg map[string]core.TransportConfig // for fallback lookups
-	batchers     map[string]*transportBatcher
+	transports map[string]core.Transport
+	routes     map[string]*deliveryRoute
+	batchers   map[string]*transportBatcher
 
 	// transportCancels holds the per-transport context cancel func for each
 	// transport's startCommandListener/startDataListener goroutines. Each
@@ -39,12 +39,16 @@ type transportManager struct {
 }
 
 func (m *transportManager) AddTransport(config core.TransportConfig) error {
-	transport, err := core.CreateTransport(config)
+	// The engine owns retries. A transport call must be a single attempt,
+	// including when the transport is used as another route's fallback.
+	attemptConfig := config
+	attemptConfig.RetryCount = 0
+	transport, err := core.CreateTransport(attemptConfig)
 	if err != nil {
 		return fmt.Errorf("failed to create transport %s: %w", config.Name, err)
 	}
 
-	if err := transport.Init(m.eng.runtime.ctx, config); err != nil {
+	if err := transport.Init(m.eng.runtime.ctx, attemptConfig); err != nil {
 		return fmt.Errorf("failed to init transport %s: %w", config.Name, err)
 	}
 
@@ -62,6 +66,7 @@ func (m *transportManager) AddTransport(config core.TransportConfig) error {
 	if t, exists := m.transports[config.Name]; exists {
 		oldTransport = t
 		delete(m.transports, config.Name)
+		delete(m.routes, config.Name)
 		if b, hasBatcher := m.batchers[config.Name]; hasBatcher {
 			oldBatcher = b
 			delete(m.batchers, config.Name)
@@ -91,7 +96,7 @@ func (m *transportManager) AddTransport(config core.TransportConfig) error {
 
 	m.eng.mu.Lock()
 	m.transports[config.Name] = transport
-	m.transportCfg[config.Name] = config
+	m.routes[config.Name] = m.newRoute(config)
 
 	// Create batcher if batch/flush/retry config is set, or if offline
 	// buffering is enabled (so failed publishes are persisted).
@@ -104,6 +109,7 @@ func (m *transportManager) AddTransport(config core.TransportConfig) error {
 		m.eng.stats.labeled.publishObserver(transport.Name()),
 		m.eng.stats.labeled.ageObserver(transport.Name()),
 		m.eng.stats.onBatchPublish, m.eng.runtime.shutdownTimeout); b != nil {
+		b.retry.route = m.routes[config.Name]
 		b.start(m.eng.runtime.ctx)
 		m.batchers[config.Name] = b
 		slog.Info("transport batching enabled",
@@ -140,7 +146,7 @@ func (m *transportManager) RemoveTransport(name string) error {
 		return fmt.Errorf("transport not found: %s", name)
 	}
 	delete(m.transports, name)
-	delete(m.transportCfg, name)
+	delete(m.routes, name)
 
 	// Also remove and stop the associated batcher so its flushLoop
 	// goroutine exits and publishToTargets cannot route data through it.
@@ -204,8 +210,8 @@ func (m *transportManager) ListTransports() []core.TransportStatus {
 	m.eng.mu.RLock()
 	defer m.eng.mu.RUnlock()
 	result := make([]core.TransportStatus, 0, len(m.transports))
-	for _, t := range m.transports {
-		result = append(result, t.Status())
+	for name, t := range m.transports {
+		result = append(result, m.status(name, t))
 	}
 	return result
 }
@@ -250,35 +256,18 @@ func (m *transportManager) startDataListener(t core.Transport, tCtx context.Cont
 	}(dataCh, t.Name())
 }
 
-// tryFallback attempts to publish a point to the fallback transport
-// configured for the given primary target name. If no fallback is
-// configured or the fallback also fails, the error is logged.
-func (m *transportManager) tryFallback(point core.DataPoint, primaryName string, fallbacks map[string]publishTargetEntry) {
-	fb, ok := fallbacks[primaryName]
-	if !ok {
-		return
-	}
-	slog.Warn("transport failover to fallback", "primary", primaryName, "fallback", fb.name)
+// Caller holds the engine read lock across both snapshots.
+func (m *transportManager) status(name string, t core.Transport) core.TransportStatus {
+	s := t.Status()
+	s.Delivery = m.routes[name].snapshot()
+	return s
+}
 
-	if fb.batcher != nil {
-		err := fb.batcher.publish(m.eng.runtime.ctx, point)
-		if err != nil {
-			slog.Error("fallback batch dropped from flush queue", "fallback", fb.name, "error", err)
-			m.eng.stats.totalErrors.Add(1)
-		}
-		return
-	}
-
-	start := time.Now()
-	err := fb.transport.Publish(m.eng.runtime.ctx, point)
-	m.eng.stats.labeled.observePublish(fb.name, time.Since(start))
-	m.eng.stats.labeled.observeAge(fb.name, time.Since(point.Timestamp))
-	if err != nil {
-		slog.Error("fallback publish also failed", "fallback", fb.name, "error", err)
-		m.eng.stats.totalErrors.Add(1)
-	} else {
-		m.eng.stats.totalPublish.Add(1)
-	}
+func (m *transportManager) recordEviction(source string, points int) {
+	m.eng.mu.RLock()
+	route := m.routes[source]
+	m.eng.mu.RUnlock()
+	route.record(core.DeliveryDropped, points)
 }
 
 // ingressDeadLetters aggregates the transport-local dead-letter stores:

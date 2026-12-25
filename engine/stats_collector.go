@@ -56,7 +56,7 @@ func (s *statsCollector) Stats() core.EngineStats {
 
 	transportStats := make(map[string]core.TransportStatus)
 	for name, t := range s.eng.transportMgr.transports {
-		transportStats[name] = t.Status()
+		transportStats[name] = s.eng.transportMgr.status(name, t)
 	}
 
 	uptime := time.Since(s.startTime)

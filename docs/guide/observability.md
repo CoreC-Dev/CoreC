@@ -114,6 +114,7 @@ corec_driver_last_read_seconds{driver="plc2"} 748.9
 |:---|:---|:---|:---|
 | `corec_transport_published_total` | counter | `transport`, `type` | 该传输发布的消息数 |
 | `corec_transport_failed_total` | counter | `transport` | 该传输的发布失败数 |
+| `corec_transport_delivery_points_total` | counter | `transport`, `stage` | 按主路由统计的各阶段点数；阶段可重叠，见[交付字段](../api/stats#路由交付统计) |
 | `corec_transport_received_total` | counter | `transport` | 该传输接收的数据点数（链式核心入站） |
 | `corec_transport_queue_size` | gauge | `transport` | 当前出站队列长度 |
 | `corec_transport_connected` | gauge | `transport` | 连接状态：`1`=已连接，`0`=未连接 |
@@ -126,7 +127,7 @@ corec_driver_last_read_seconds{driver="plc2"} 748.9
 |:---|:---|:---|
 | `corec_offline_buffer_pending` | gauge | 当前等待重放的缓冲区批次数 |
 | `corec_offline_buffer_drained_total` | counter | 成功重放的批次总数 |
-| `corec_offline_buffer_pushed_total` | counter | 重试耗尽后写入缓冲区的批次总数 |
+| `corec_offline_buffer_pushed_total` | counter | 主备尝试后仍未确认并写入缓冲区的批次总数 |
 | `corec_offline_buffer_evicted_total` | counter | 缓冲区满时被逐出的最旧批次总数（新数据优先） |
 | `corec_offline_buffer_bytes` | gauge | 缓冲区占用的磁盘字节数——批次计数回答"积压多少批"，字节数回答"断网吃掉多少磁盘" |
 
@@ -261,6 +262,9 @@ histogram_quantile(0.99, sum by (le) (rate(corec_read_latency_seconds_bucket[5m]
 
 # 离线缓冲积压告警
 corec_offline_buffer_pending > 100
+
+# 最近 15 分钟的备用链路交付和丢弃，按阶段分开查询，不与入队、落盘量相加
+increase(corec_transport_delivery_points_total{stage=~"fallback_delivered|dropped"}[15m])
 
 # 驱动采集停更告警（距上次成功读取超过 60 秒即驱动静默）
 corec_driver_last_read_seconds > 60

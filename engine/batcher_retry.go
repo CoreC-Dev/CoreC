@@ -10,21 +10,19 @@ import (
 	"github.com/CoreC-Dev/CoreC/core"
 )
 
-// publishWithRetryAndBuffer sends a batch with exponential backoff. If all
-// retries are exhausted and an offline buffer is configured, the batch is
-// persisted to disk for later replay. The attempt count comes from the
-// policy; the transport, histograms, offline buffer, and publish callback
-// are reached through the owning batcher (r.b).
-// Returns true if the batch was published successfully, false if it was
-// buffered to disk (or dropped if no offline buffer is configured).
+// publishWithRetryAndBuffer retries only the unconfirmed subset, then
+// tries the fallback once. It returns false if any points remain unsent.
 func (r *batcherRetryPolicy) publishWithRetryAndBuffer(ctx context.Context, batch []core.DataPoint) bool {
 	b := r.b
-	maxAttempts := r.retryCount + 1
+	maxAttempts := max(r.retryCount, 0) + 1
 	var lastErr error
 	pending := batch
-	delivered := 0
 
 	for attempt := range maxAttempts {
+		if err := ctx.Err(); err != nil {
+			lastErr = err
+			break
+		}
 		// Observe data age for each point at the moment of every publish
 		// attempt, including batching, queuing, and retry backoff.
 		if b.dataAge != nil {
@@ -42,24 +40,9 @@ func (r *batcherRetryPolicy) publishWithRetryAndBuffer(ctx context.Context, batc
 			b.publishLatency.Observe(time.Since(start))
 		}
 
-		if lastErr == nil {
-			if b.onPublish != nil {
-				b.onPublish(delivered + len(pending))
-			}
-			return true
-		}
-
-		// Partial success (MQTT): retry only the failed indexes.
-		next, delta, partial := shrinkToFailed(pending, lastErr)
-		if partial {
-			delivered += delta
-			if len(next) == 0 {
-				if b.onPublish != nil {
-					b.onPublish(delivered)
-				}
-				return true
-			}
-			pending = next
+		pending = failedPoints(pending, lastErr)
+		if len(pending) == 0 {
+			break
 		}
 
 		if attempt < maxAttempts-1 {
@@ -85,29 +68,33 @@ func (r *batcherRetryPolicy) publishWithRetryAndBuffer(ctx context.Context, batc
 	}
 
 exhausted:
-	// All retries exhausted (or context cancelled). Points already
-	// delivered on a partial attempt still count as publishes.
-	r.bufferFailed(pending, delivered, lastErr)
-	return false
+	return r.finish(ctx, len(batch), pending, lastErr)
 }
 
-// shrinkToFailed interprets a partial-batch error: it returns the points
-// that still need a retry, how many points the attempt delivered, and
-// whether err was a partial-batch error at all. When everything was
-// delivered the returned slice is empty (with partial=true).
-func shrinkToFailed(pending []core.DataPoint, err error) (next []core.DataPoint, delivered int, partial bool) {
+// Preserve source order even if concurrent publishers report failures out
+// of order. A malformed failure set cannot establish any confirmations.
+func failedPoints(points []core.DataPoint, err error) []core.DataPoint {
+	if err == nil {
+		return nil
+	}
 	var batchErr *core.BatchPublishError
 	if !errors.As(err, &batchErr) || len(batchErr.Failed) == 0 {
-		return pending, 0, false
+		return points
 	}
-	delivered = len(pending) - len(batchErr.Failed)
-	next = make([]core.DataPoint, 0, len(batchErr.Failed))
-	for _, idx := range batchErr.Failed {
-		if idx >= 0 && idx < len(pending) {
-			next = append(next, pending[idx])
+	failed := make([]bool, len(points))
+	for _, i := range batchErr.Failed {
+		if i < 0 || i >= len(points) || failed[i] {
+			return points
+		}
+		failed[i] = true
+	}
+	next := make([]core.DataPoint, 0, len(batchErr.Failed))
+	for i, keep := range failed {
+		if keep {
+			next = append(next, points[i])
 		}
 	}
-	return next, delivered, true
+	return next
 }
 
 // retryDelay returns the exponential backoff for a zero-based attempt,
@@ -117,13 +104,15 @@ func retryDelay(attempt int) time.Duration {
 	return delay
 }
 
-// bufferFailed is the terminal path after retries are exhausted (or the
-// context was cancelled): count the points that were delivered on partial
-// attempts, then persist what is left to the offline buffer or give up.
-func (r *batcherRetryPolicy) bufferFailed(pending []core.DataPoint, delivered int, lastErr error) {
+// The publish callback counts confirmations across both legs exactly once.
+func (r *batcherRetryPolicy) finish(ctx context.Context, total int, pending []core.DataPoint, lastErr error) bool {
 	b := r.b
-	if b.onPublish != nil && delivered > 0 {
+	pending = r.route.finish(ctx, total-len(pending), pending)
+	if delivered := total - len(pending); b.onPublish != nil && delivered > 0 {
 		b.onPublish(delivered)
+	}
+	if len(pending) == 0 {
+		return true
 	}
 	if b.offlineBuffer != nil {
 		if bufErr := b.offlineBuffer.Push(pending, b.transport.Name()); bufErr != nil {
@@ -138,11 +127,13 @@ func (r *batcherRetryPolicy) bufferFailed(pending []core.DataPoint, delivered in
 			// counter corec_offline_buffer_pushed_total). Only successful
 			// pushes are counted — a failed Push left nothing on disk.
 			r.offlineBufferPushes.Add(1)
+			r.route.record(core.DeliveryBuffered, len(pending))
 			slog.Warn("batch publish failed, buffered to offline storage",
 				"transport", b.transport.Name(),
 				"batch_size", len(pending),
 				"error", lastErr,
 			)
+			return false
 		}
 	} else {
 		slog.Error("batch publish failed after retries",
@@ -151,6 +142,8 @@ func (r *batcherRetryPolicy) bufferFailed(pending []core.DataPoint, delivered in
 			"error", lastErr,
 		)
 	}
+	r.route.record(core.DeliveryDropped, len(pending))
+	return false
 }
 
 // OfflineBufferPending returns the number of batches currently held in this

@@ -16,7 +16,7 @@ type cooldownTracker struct {
 }
 
 // newCooldownTracker creates a tracker with the given suppression window.
-// A zero or negative window disables suppression (allow always returns true).
+// A zero or negative window disables suppression.
 func newCooldownTracker(window time.Duration) *cooldownTracker {
 	return &cooldownTracker{
 		window:   window,
@@ -24,21 +24,30 @@ func newCooldownTracker(window time.Duration) *cooldownTracker {
 	}
 }
 
-// allow returns true if the rule key may send now (i.e. no send has occurred
-// for this key within the window, or suppression is disabled). When true is
-// returned, the key's last-sent time is updated to now.
-func (c *cooldownTracker) allow(key string) bool {
+// reserve suppresses concurrent sends for the same key. The timestamp also
+// identifies the reservation if a send fails after a newer window starts.
+func (c *cooldownTracker) reserve(key string, now time.Time) bool {
 	if c == nil || c.window <= 0 {
 		return true
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	now := time.Now()
 	last, exists := c.lastSent[key]
 	if exists && now.Sub(last) < c.window {
 		return false
 	}
 	c.lastSent[key] = now
 	return true
+}
+
+func (c *cooldownTracker) release(key string, reserved time.Time) {
+	if c == nil || c.window <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lastSent[key].Equal(reserved) {
+		delete(c.lastSent, key)
+	}
 }

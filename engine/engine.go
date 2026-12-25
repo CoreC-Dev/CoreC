@@ -96,7 +96,7 @@ func New() core.Engine {
 	e.runtime.status = core.EngineStatusStopped
 	e.driverReg.drivers = make(map[string]core.Driver)
 	e.transportMgr.transports = make(map[string]core.Transport)
-	e.transportMgr.transportCfg = make(map[string]core.TransportConfig)
+	e.transportMgr.routes = make(map[string]*deliveryRoute)
 	e.transportMgr.transportCancels = make(map[string]context.CancelFunc)
 	e.transportMgr.batchers = make(map[string]*transportBatcher)
 	e.driverReg.tagGroups = make(map[string]map[string]string)

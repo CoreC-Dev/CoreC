@@ -3,9 +3,11 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"text/template"
 	"time"
@@ -32,42 +34,39 @@ func makePoint(tag string, value any, rule string) core.DataPoint {
 
 func TestCooldownSuppress(t *testing.T) {
 	c := newCooldownTracker(100 * time.Millisecond)
-	if !c.allow("r1") {
+	now := time.Now()
+	if !c.reserve("r1", now) {
 		t.Fatal("first allow should be true")
 	}
-	if c.allow("r1") {
+	if c.reserve("r1", now) {
 		t.Fatal("second allow within window should be false")
 	}
 	// Different key is independent
-	if !c.allow("r2") {
+	if !c.reserve("r2", now) {
 		t.Fatal("different key should be allowed")
 	}
 }
 
 func TestCooldownDisabled(t *testing.T) {
 	c := newCooldownTracker(0)
-	if !c.allow("r1") {
-		t.Fatal("zero window should always allow")
-	}
-	if !c.allow("r1") {
-		t.Fatal("zero window should always allow")
+	for range 2 {
+		if !c.reserve("r1", time.Now()) {
+			t.Fatal("zero window should always allow")
+		}
 	}
 }
 
 func TestCooldownExpires(t *testing.T) {
 	c := newCooldownTracker(20 * time.Millisecond)
-	if !c.allow("r1") {
-		t.Fatal("first allow should be true")
+	start := time.Now()
+	next := start.Add(20 * time.Millisecond)
+	if !c.reserve("r1", start) || !c.reserve("r1", next) {
+		t.Fatal("cooldown did not expire")
 	}
-	// Poll until the window expires — no fixed Sleep.
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if c.allow("r1") {
-			return // success: window expired
-		}
-		time.Sleep(5 * time.Millisecond)
+	c.release("r1", start)
+	if c.reserve("r1", next) {
+		t.Fatal("late failure cleared a newer reservation")
 	}
-	t.Fatal("cooldown did not expire within 1s")
 }
 
 func TestRenderTemplate(t *testing.T) {
@@ -279,6 +278,44 @@ func TestNotifyTransportPublishWithCooldown(t *testing.T) {
 	st := tr.Status()
 	if st.Published != 1 {
 		t.Fatalf("expected Published=1, got %d", st.Published)
+	}
+}
+
+func TestNotifyPartialFailureDoesNotSuppressRetry(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer srv.Close()
+	cfg := core.TransportConfig{Name: "n", Type: "notify", Settings: map[string]any{
+		"channel": "slack", "webhook-url": srv.URL, "cooldown": "1h",
+	}}
+	tr, _ := NewNotifyTransport(cfg)
+	if err := tr.Init(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Stop()
+	points := []core.DataPoint{makePoint("temp", 80, "hot"), makePoint("flow", 0, "blocked")}
+	var partial *core.BatchPublishError
+	err := tr.PublishBatch(t.Context(), points)
+	if !errors.As(err, &partial) || len(partial.Failed) != 1 || partial.Failed[0] != 1 {
+		t.Fatalf("want failure only at index 1, got %#v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := tr.Publish(ctx, points[1]); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled retry: %v", err)
+	}
+	if err := tr.PublishBatch(t.Context(), points); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 3 || tr.Status().Published != 2 {
+		t.Fatalf("want only failed point retried; calls=%d status=%+v", calls.Load(), tr.Status())
 	}
 }
 

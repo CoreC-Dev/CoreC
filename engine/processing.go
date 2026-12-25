@@ -248,6 +248,7 @@ type publishTargetEntry struct {
 	name      string
 	transport core.Transport
 	batcher   *transportBatcher // nil if no batcher configured
+	route     *deliveryRoute
 }
 
 func (p *processingCore) publishToTargets(point core.DataPoint, targets []string) {
@@ -262,56 +263,40 @@ func (p *processingCore) publishToTargets(point core.DataPoint, targets []string
 			p.eng.stats.totalErrors.Add(1)
 			continue
 		}
-		entry := publishTargetEntry{name: targetName, transport: transport}
-		if batcher, ok := p.eng.transportMgr.batchers[targetName]; ok {
-			entry.batcher = batcher
-		}
-		snapshot = append(snapshot, entry)
+		snapshot = append(snapshot, publishTargetEntry{
+			name: targetName, transport: transport,
+			batcher: p.eng.transportMgr.batchers[targetName],
+			route:   p.eng.transportMgr.routes[targetName],
+		})
 	}
-
-	// Also snapshot fallback transports for failover.
-	fallbackSnapshot := make(map[string]publishTargetEntry, len(snapshot))
-	for _, entry := range snapshot {
-		if cfg, ok := p.eng.transportMgr.transportCfg[entry.name]; ok && cfg.Fallback != "" {
-			if ft, ok2 := p.eng.transportMgr.transports[cfg.Fallback]; ok2 {
-				fbEntry := publishTargetEntry{name: cfg.Fallback, transport: ft}
-				if batcher, ok2 := p.eng.transportMgr.batchers[cfg.Fallback]; ok2 {
-					fbEntry.batcher = batcher
-				}
-				fallbackSnapshot[entry.name] = fbEntry
-			}
-		}
-	}
+	ctx := p.eng.runtime.ctx
 	p.eng.mu.RUnlock()
 
 	for _, entry := range snapshot {
 		if entry.batcher != nil {
-			// Latency/data-age observation and publish counting happen
-			// inside the batcher's async flush path. publish() returns an
-			// error only when the flush queue is full and the batch is
-			// dropped — count the error and try the fallback transport.
-			err := entry.batcher.publish(p.eng.runtime.ctx, point)
-			if err != nil {
-				slog.Error("batch dropped from flush queue", "target", entry.name, "error", err)
-				p.eng.stats.totalErrors.Add(1)
-				p.eng.transportMgr.tryFallback(point, entry.name, fallbackSnapshot)
+			if err := entry.batcher.publish(ctx, point); err != nil {
+				// Rejected before enqueue: this point has no async owner.
+				entry.batcher.retry.finish(ctx, 1, []core.DataPoint{point}, err)
 			}
 			continue
 		}
 
 		start := time.Now()
-		err := entry.transport.Publish(p.eng.runtime.ctx, point)
+		err := entry.transport.Publish(ctx, point)
 		// Observe in both the global aggregate and the per-transport
 		// labeled histograms.
 		p.eng.stats.labeled.observePublish(entry.name, time.Since(start))
 		p.eng.stats.labeled.observeAge(entry.name, time.Since(point.Timestamp))
 		if err != nil {
 			slog.Error("publish failed", "target", entry.name, "error", err)
-			p.eng.stats.totalErrors.Add(1)
-			p.eng.transportMgr.tryFallback(point, entry.name, fallbackSnapshot)
+			if pending := entry.route.finish(ctx, 0, []core.DataPoint{point}); len(pending) > 0 {
+				entry.route.record(core.DeliveryDropped, 1)
+				continue
+			}
 		} else {
-			p.eng.stats.totalPublish.Add(1)
+			entry.route.finish(ctx, 1, nil)
 		}
+		p.eng.stats.totalPublish.Add(1)
 	}
 }
 

@@ -262,7 +262,8 @@ func (t *HTTPTransport) Publish(ctx context.Context, point core.DataPoint) error
 
 func (t *HTTPTransport) PublishBatch(ctx context.Context, points []core.DataPoint) error {
 	if t.url == "" {
-		return nil
+		t.failed.Add(uint64(len(points)))
+		return fmt.Errorf("http transport %s has no outbound URL", t.name)
 	}
 
 	snap := t.snapshotForPublish()

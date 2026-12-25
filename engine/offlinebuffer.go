@@ -42,6 +42,10 @@ type OfflineBuffer struct {
 	// Push/evict/drain maintain it so the hot path never scans the
 	// directory.
 	seqs []uint64
+	// No eviction may remove the batch currently being published. Only
+	// one drain callback can run at a time, and no lock spans network I/O.
+	replaying *uint64
+	onEvict   func(source string, points int)
 
 	// drainCount tracks the total number of batches successfully
 	// replayed by Drain. It is incremented atomically inside Drain on
@@ -146,8 +150,6 @@ func (ob *OfflineBuffer) Push(points []core.DataPoint, source string) error {
 	ob.mu.Lock()
 	defer ob.mu.Unlock()
 
-	ob.evictIfNeeded()
-
 	seq := ob.nextSeq
 	ob.nextSeq++
 
@@ -158,13 +160,23 @@ func (ob *OfflineBuffer) Push(points []core.DataPoint, source string) error {
 		Source: source,
 	}
 
+	if err := ob.writeEntry(entry, true); err != nil {
+		return err
+	}
+	ob.seqs = append(ob.seqs, seq)
+	return nil
+}
+
+// Caller holds ob.mu. A partial replay replaces the same sequence, never
+// appending a second copy of the undelivered points.
+func (ob *OfflineBuffer) writeEntry(entry offlineEntry, inserting bool) error {
 	data, err := json.Marshal(entry)
 	if err != nil {
 		return fmt.Errorf("offline buffer: marshal: %w", err)
 	}
 
 	// Atomic+durable write: write to temp file, fsync, then rename.
-	fullPath := filepath.Join(ob.dir, seqFileName(seq))
+	fullPath := filepath.Join(ob.dir, seqFileName(entry.Seq))
 	tmpPath := fullPath + ".tmp"
 	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
@@ -184,12 +196,16 @@ func (ob *OfflineBuffer) Push(points []core.DataPoint, source string) error {
 		os.Remove(tmpPath)
 		return fmt.Errorf("offline buffer: close: %w", err)
 	}
+	if inserting {
+		if err := ob.evictIfNeeded(); err != nil {
+			_ = os.Remove(tmpPath)
+			return err
+		}
+	}
 	if err := os.Rename(tmpPath, fullPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("offline buffer: rename: %w", err)
 	}
-	// The file is now visible; keep the in-memory index in sync.
-	ob.seqs = append(ob.seqs, seq)
 
 	// Fsync the directory to persist the rename metadata (directory entry
 	// update), so recovery sees the renamed file rather than the .tmp name.
@@ -208,16 +224,27 @@ func (ob *OfflineBuffer) Push(points []core.DataPoint, source string) error {
 
 // evictIfNeeded removes the oldest entries until the count is below
 // maxEntries. Caller must hold ob.mu and ob.seqs is sorted ascending.
-func (ob *OfflineBuffer) evictIfNeeded() {
+func (ob *OfflineBuffer) evictIfNeeded() error {
 	for len(ob.seqs) >= ob.maxEntries {
-		oldest := ob.seqs[0]
-		path := filepath.Join(ob.dir, seqFileName(oldest))
+		idx := 0
+		if ob.replaying != nil && ob.seqs[0] == *ob.replaying {
+			idx++
+			if idx == len(ob.seqs) {
+				return fmt.Errorf("offline buffer: full during replay")
+			}
+		}
+		path := filepath.Join(ob.dir, seqFileName(ob.seqs[idx]))
+		var evicted offlineEntry
+		if ob.onEvict != nil {
+			if data, err := os.ReadFile(path); err == nil {
+				_ = json.Unmarshal(data, &evicted)
+			}
+		}
 		err := os.Remove(path)
 		if err != nil && !os.IsNotExist(err) {
-			slog.Warn("offline buffer: failed to evict", "file", path, "error", err)
-			return
+			return fmt.Errorf("offline buffer: evict: %w", err)
 		}
-		ob.seqs = ob.seqs[1:]
+		ob.seqs = slices.Delete(ob.seqs, idx, idx+1)
 		if err != nil {
 			// Already gone: drop the stale index entry, but do not count a
 			// phantom eviction.
@@ -225,12 +252,16 @@ func (ob *OfflineBuffer) evictIfNeeded() {
 		}
 		// The eviction dropped real data: count it and log.
 		ob.evictCount.Add(1)
+		if ob.onEvict != nil && len(evicted.Points) > 0 {
+			ob.onEvict(evicted.Source, len(evicted.Points))
+		}
 		slog.Warn("offline buffer full: evicted oldest batch",
 			"file", path,
 			"max_entries", ob.maxEntries,
 			"evicted_total", ob.evictCount.Load(),
 		)
 	}
+	return nil
 }
 
 // Drain attempts to replay all buffered batches. For each batch, it
@@ -298,14 +329,26 @@ func (ob *OfflineBuffer) Drain(source string, tryPublish func([]core.DataPoint) 
 			continue
 		}
 
-		if err := tryPublish(entry.Points); err != nil {
-			// Transport still down — stop draining; the publish error is
-			// a pause signal, not a fatal failure of the drain operation.
-			slog.Debug("offline buffer: draining paused, transport unavailable", "error", err)
-			return drained, nil //nolint:nilerr // intentional: pause drain on transport-down, not a fatal error
-		}
-
 		ob.mu.Lock()
+		if _, ok := slices.BinarySearch(ob.seqs, seq); !ok {
+			ob.mu.Unlock()
+			continue // Evicted while decoding.
+		}
+		ob.replaying = &seq
+		ob.mu.Unlock()
+		err = tryPublish(entry.Points)
+		ob.mu.Lock()
+		ob.replaying = nil
+		if err != nil {
+			var saveErr error
+			if remaining := failedPoints(entry.Points, err); len(remaining) < len(entry.Points) {
+				entry.Seq, entry.Points = seq, remaining
+				saveErr = ob.writeEntry(entry, false)
+			}
+			ob.mu.Unlock()
+			slog.Debug("offline buffer: draining paused, transport unavailable", "error", err)
+			return drained, saveErr
+		}
 		if err := os.Remove(path); err != nil {
 			if !os.IsNotExist(err) {
 				// The batch stays on disk and will be replayed again on the

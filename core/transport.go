@@ -107,4 +107,38 @@ type TransportStatus struct {
 	// Endpoint is a compact connection target (broker URL, webhook URL,
 	// notify channel) for topology/connection summaries.
 	Endpoint string `json:"endpoint,omitempty"`
+	// Delivery belongs to the primary route, not the physical transport.
+	Delivery *DeliveryStats `json:"delivery,omitempty"`
 }
+
+// DeliveryStats counts point outcomes since registration of a primary route.
+// Stages overlap: replay can include batches buffered before registration.
+type DeliveryStats struct {
+	Since             time.Time       `json:"since"`
+	Fallback          string          `json:"fallback,omitempty"`
+	Enqueued          uint64          `json:"enqueued"`
+	Primary           uint64          `json:"primary"`
+	FallbackAttempted uint64          `json:"fallback_attempted"`
+	FallbackDelivered uint64          `json:"fallback_delivered"`
+	Buffered          uint64          `json:"buffered"`
+	Replayed          uint64          `json:"replayed"`
+	Dropped           uint64          `json:"dropped"`
+	Events            []DeliveryEvent `json:"events,omitempty"`
+}
+
+// DeliveryEvent is a bounded, payload-free observation, not a per-point log.
+type DeliveryEvent struct {
+	At     time.Time `json:"at"`
+	Kind   string    `json:"kind"`
+	Points uint64    `json:"points"`
+}
+
+const (
+	DeliveryPrimaryFailed     = "primary_failed"
+	DeliveryPrimaryRecovered  = "primary_recovered"
+	DeliveryFallbackDelivered = "fallback_delivered"
+	DeliveryFallbackFailed    = "fallback_failed"
+	DeliveryBuffered          = "buffered"
+	DeliveryReplayed          = "replayed"
+	DeliveryDropped           = "dropped"
+)

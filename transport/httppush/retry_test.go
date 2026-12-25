@@ -65,6 +65,13 @@ func samplePoint() core.DataPoint {
 	return core.DataPoint{Driver: "d", Tag: "t", Value: 1.0, Type: core.TypeFloat64, Timestamp: time.Now()}
 }
 
+func TestInboundOnlyCannotConfirmDelivery(t *testing.T) {
+	tr := &HTTPTransport{name: "inbound"}
+	if err := tr.Publish(t.Context(), samplePoint()); err == nil || tr.Status().Failed != 1 {
+		t.Fatalf("inbound-only publish must fail: err=%v status=%+v", err, tr.Status())
+	}
+}
+
 // TestRetryCountZeroNoRetry verifies that with RetryCount=0 (default) a
 // 5xx response is reported immediately with a single attempt.
 func TestRetryCountZeroNoRetry(t *testing.T) {

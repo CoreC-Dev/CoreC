@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/CoreC-Dev/CoreC/core"
 )
 
 const (
@@ -103,6 +105,9 @@ func boundEvidenceValue(ev *snapshotEvidence, key string, value any) {
 		ev.Truncated = ev.Truncated || ev.Values[key] != v
 	case time.Time:
 		ev.Values[key] = v
+	case deliveryEvidence:
+		ev.Values[key] = v.stats
+		ev.Truncated = ev.Truncated || v.truncated
 	case []float64:
 		bounded, truncated := boundedFloatValues(v)
 		ev.Values[key] = bounded
@@ -116,6 +121,39 @@ func boundEvidenceValue(ev *snapshotEvidence, key string, value any) {
 		ev.Values[key] = diagnosticValue(v)
 		ev.Truncated = ev.Truncated || !publicDiagnosticValue(v)
 	}
+}
+
+// Only the allowlisted delivery projection can cross the nested-value
+// boundary. The request window filters events, never cumulative counters.
+type deliveryEvidence struct {
+	stats     core.DeliveryStats
+	truncated bool
+}
+
+func (b *snapshotBuilder) deliveryEvidence(d *core.DeliveryStats) deliveryEvidence {
+	out := deliveryEvidence{stats: core.DeliveryStats{
+		Since: d.Since, Fallback: boundedEvidenceString(d.Fallback), Enqueued: d.Enqueued,
+		Primary: d.Primary, FallbackAttempted: d.FallbackAttempted, FallbackDelivered: d.FallbackDelivered,
+		Buffered: d.Buffered, Replayed: d.Replayed, Dropped: d.Dropped,
+	}}
+	out.truncated = out.stats.Fallback != d.Fallback
+	const maxEvents = 16
+	if len(d.Events) > maxEvents {
+		out.truncated = true
+	}
+	for _, e := range d.Events[max(0, len(d.Events)-maxEvents):] {
+		if !b.inWindow(e.At) {
+			continue
+		}
+		switch e.Kind {
+		case core.DeliveryPrimaryFailed, core.DeliveryPrimaryRecovered, core.DeliveryFallbackFailed,
+			core.DeliveryFallbackDelivered, core.DeliveryBuffered, core.DeliveryReplayed, core.DeliveryDropped:
+			out.stats.Events = append(out.stats.Events, core.DeliveryEvent{Kind: e.Kind, At: e.At, Points: e.Points})
+		default:
+			out.truncated = true
+		}
+	}
+	return out
 }
 
 func boundedFloatValues(values []float64) ([]float64, bool) {

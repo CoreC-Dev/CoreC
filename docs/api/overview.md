@@ -164,7 +164,7 @@ API 内置 CORS 中间件，用于支持浏览器端仪表盘跨域访问。行�
 | `GET` | `/debug/pprof/*` | 是 | pprof 性能分析端点（可配置关闭或独立端口） |
 
 ::: tip 传输管理端点
-`GET /transports` 与 `GET /transports/{name}` 用于查询传输（transport）运行状态，返回 `TransportStatus`（含 `name`、`type`、`state`（连接状态）、`published`、`failed`、`received`、`last_publish`、`queue_size`、`dropped_commands`）。`{name}` 不存在时返回 `404 Not Found`。当前未提供独立的传输管理文档页，相关字段以代码中 `core.TransportStatus` 为准。
+`GET /transports` 与 `GET /transports/{name}` 用于查询传输运行状态，返回 `TransportStatus`（含 `name`、`type`、`state`、`published`、`failed`、`received`、`last_publish`、`queue_size`、`dropped_commands` 及可选的 `delivery`）。`{name}` 不存在时返回 `404 Not Found`。主备切换、落盘、回放和丢弃的计数与事件见[路由交付统计](./stats#路由交付统计)。
 :::
 
 ### WebSocket 端点

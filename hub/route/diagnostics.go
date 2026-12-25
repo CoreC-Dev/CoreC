@@ -285,7 +285,7 @@ func (b *snapshotBuilder) collectStatuses() {
 					continue
 				}
 				t := stats.TransportStats[name]
-				if !b.add("transport_status", t.Name, map[string]any{
+				values := map[string]any{
 					"type":             t.Type,
 					"state":            t.State.String(),
 					"published":        t.Published,
@@ -294,7 +294,11 @@ func (b *snapshotBuilder) collectStatuses() {
 					"last_publish":     t.LastPublish,
 					"queue_size":       t.QueueSize,
 					"dropped_commands": t.DroppedCommands,
-				}) {
+				}
+				if t.Delivery != nil {
+					values["delivery"] = b.deliveryEvidence(t.Delivery)
+				}
+				if !b.add("transport_status", t.Name, values) {
 					break
 				}
 			}
