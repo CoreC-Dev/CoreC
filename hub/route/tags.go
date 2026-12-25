@@ -13,12 +13,8 @@ import (
 	"github.com/CoreC-Dev/CoreC/core"
 )
 
-// annotateStaleness returns a new map with the IsStale flag set on
-// DataPoints whose Timestamp is older than now - threshold. If the
-// threshold is 0 (disabled), the original map is returned unchanged.
-// A new map is always allocated when annotation is active to avoid
-// mutating the shared cache snapshot (which would race with concurrent
-// API calls).
+// annotateStaleness copies non-empty snapshots when annotation is enabled.
+// The cache may share a snapshot across concurrent requests.
 func annotateStaleness(tags map[string]core.DataPoint, threshold time.Duration) map[string]core.DataPoint {
 	if threshold <= 0 || len(tags) == 0 {
 		return tags
@@ -35,24 +31,13 @@ func annotateStaleness(tags map[string]core.DataPoint, threshold time.Duration) 
 	return result
 }
 
-// getAllTags snapshots the engine once so both reads observe the same
-// engine instance.
+// getAllTags reads values and the staleness threshold from the same engine instance.
 func getAllTags(w http.ResponseWriter, r *http.Request) {
 	e := getEngine()
 	var da core.DataAccessor = e
 	var sp core.StatsProvider = e
-	tags := annotateStaleness(da.LatestValues(""), sp.StaleThreshold())
-
-	// Server-side filtering: ?driver= serves one driver (the per-driver
-	// snapshot path); ?tag= matches substrings across the flattened
-	// view; ?prefix= matches tag-name prefixes.
 	q := r.URL.Query()
-	if d := q.Get("driver"); d != "" {
-		tags = da.LatestValues(d)
-		if tags != nil {
-			tags = annotateStaleness(tags, sp.StaleThreshold())
-		}
-	}
+	tags := annotateStaleness(da.LatestValues(q.Get("driver")), sp.StaleThreshold())
 	if p := q.Get("prefix"); p != "" {
 		filtered := make(map[string]core.DataPoint, len(tags))
 		for k := range tags {
