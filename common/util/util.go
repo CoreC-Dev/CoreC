@@ -344,22 +344,17 @@ func ReconnectLoopOpts(ctx context.Context, name string, connect func() error, o
 	ReconnectLoopWithBreakerCounted(ctx, name, connect, opts.InitialBackoff, opts.MaxBackoff, opts.MaxFailures, counter)
 }
 
-// ReconnectLoopWithBreaker behaves like ReconnectLoopWithBreakerCounted
-// but does not track reconnect attempts. Use the counted variant when a
-// driver wants to expose a reconnect Prometheus metric.
+// ReconnectLoopWithBreaker runs the reconnect loop without counting attempts.
 //
-// Backoff starts at initialBackoff and doubles after each failure, capped at
-// maxBackoff. A circuit-breaker trips after maxFailures consecutive failures
-// (maxFailures > 0) and increases the backoff to 5 minutes. The breaker
-// resets on the next successful connection. maxFailures <= 0 disables the
-// breaker (pure exponential backoff).
+// Deprecated: use ReconnectLoopWithBreakerCounted with a nil counter.
 func ReconnectLoopWithBreaker(ctx context.Context, name string, connect func() error, initialBackoff, maxBackoff time.Duration, maxFailures int) {
 	ReconnectLoopWithBreakerCounted(ctx, name, connect, initialBackoff, maxBackoff, maxFailures, nil)
 }
 
-// ReconnectLoopWithBreakerCounted behaves like ReconnectLoopWithBreaker
-// and additionally increments counter (when non-nil) at the start of each
-// reconnect attempt — whether that attempt ultimately succeeds or fails.
+// ReconnectLoopWithBreakerCounted doubles the backoff up to maxBackoff.
+// A positive maxFailures enables the circuit breaker, which slows retries
+// after consecutive failures and resets on success. The optional counter
+// records each reconnect attempt whether it succeeds or fails.
 // Drivers pass an atomic.Uint64 held on the driver struct so the value
 // can be surfaced via Status() and exposed as a Prometheus counter.
 //

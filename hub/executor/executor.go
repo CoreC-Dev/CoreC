@@ -126,10 +126,8 @@ func Validate(payload string) (warnings []string, err error) {
 	return config.IdleWarnings(cfg), nil
 }
 
-// RawConfigYAML returns the full active configuration as YAML text with all
-// values in plaintext (no redaction). Used by GET /configs/raw so the
-// Dashboard's Config Center can populate its editor with the server's real
-// config, including secrets.
+// RawConfigYAML returns the active source configuration in plaintext, including
+// secrets. The result does not carry a revision for conditional updates.
 func RawConfigYAML() (string, error) {
 	text, _, err := rawConfigSnapshot()
 	return text, err

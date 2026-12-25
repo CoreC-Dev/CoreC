@@ -17,6 +17,9 @@ import (
 // remaining connections.
 const serverShutdownTimeout = 10 * time.Second
 
+// ReCreateServer logs startup failures instead of returning them.
+//
+// Deprecated: use ReCreateServerWithError and handle the returned error.
 func ReCreateServer(cfg *Config) {
 	if err := ReCreateServerWithError(cfg); err != nil {
 		log.Errorln("%v", err)

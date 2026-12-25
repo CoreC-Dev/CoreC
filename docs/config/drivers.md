@@ -376,7 +376,9 @@ tags:
 | 取值 | 行为 | 适用场景 |
 | --- | --- | --- |
 | `polling` | 按标签 `interval` 周期主动读 | 服务端不支持订阅、或需精确控制采集频率 |
-| `subscription` | 由服务端在数据变化时推送 | 实时性要求高、希望减少无效轮询 |
+| `subscription` | 服务端变更通知写入 `Subscribe()` 返回的通道 | 嵌入 CoreC 的 Go 宿主自行消费 |
+
+守护进程的数据管道只消费调度器的轮询结果，不读取该订阅通道。`subscription-interval` 不改变各标签的轮询 `interval`。
 
 ::: warning
 并非所有 OPC UA 服务端都支持 `subscription` 模式。若服务端拒绝创建订阅，驱动会记录 `warn` 日志并自动回退到轮询采集，无需修改配置。若通过 API 调用 `Subscribe()` 而驱动处于 `polling` 模式，则返回 `subscribe not supported by this driver` 错误。
@@ -588,7 +590,7 @@ tags:
 
 下游所有依赖 `timestamp` 的语义——derived tag 的 `stale-guard` 陈旧保护、API 的 `is_stale` 标注、`dataAge` 指标——都与本地时钟比较。统一时间源意味着：只要 CoreC 主机时钟正常（NTP 同步），即使 OPC UA 服务器时钟漂移，陈旧判定也不会误标点位为陈旧或误判新鲜。
 
-**质量戳（OPC UA）**：轮询与订阅两种模式都会把服务器的 StatusCode 映射为质量戳——`OK` → `good`；其余（含 `Uncertain`）保守映射为 `bad`（订阅模式下 bad 点不带值）。质量戳随后进入管线的 bad-quality 策略、死区质量穿透与告警规则，两条采集路径语义一致。
+**质量戳（OPC UA）**：轮询与订阅都将服务器的 StatusCode `OK` 映射为 `good`，其余（含 `Uncertain`）映射为 `bad`，订阅中的 bad 点不带值。守护进程对轮询结果执行 bad-quality 策略、死区质量穿透与告警规则。
 
 ---
 
