@@ -95,6 +95,15 @@ func run() int {
 		return 1
 	}
 
+	defer func() {
+		// Stop accepting API requests before shutting down the engine.
+		hub.Stop()
+		if err := eng.Stop(); err != nil {
+			slog.Error("engine stop error", "error", err)
+		}
+		slog.Info("CoreC shutdown complete")
+	}()
+
 	eng.OnAlert(func(point core.DataPoint, rule core.Rule) {
 		slog.Warn("ALERT",
 			"rule", rule.Name(),
@@ -105,28 +114,21 @@ func run() int {
 	})
 
 	route.SetIngestPreviewer(parser.Previewer{})
-	hub.Start(eng, cfg, configPath)
-
-	slog.Info("CoreC is running", "config", configPath)
+	if err := hub.Start(eng, cfg, configPath); err != nil {
+		slog.Error("failed to start API server", "listen", cfg.Global.API.Listen, "error", err)
+		return 1
+	}
 
 	// Wait for shutdown signal. The channel is buffered for two signals:
 	// the first triggers the graceful shutdown below; a second one while
 	// the graceful stop is still running force-exits the process.
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	slog.Info("CoreC is running", "config", configPath)
 
 	sig := <-sigCh
 	slog.Info("received signal, shutting down", "signal", sig)
 	armForcedExit(sigCh, os.Exit)
-
-	// Stop API server first to prevent new requests during engine shutdown
-	hub.Stop()
-
-	if err := eng.Stop(); err != nil {
-		slog.Error("engine stop error", "error", err)
-	}
-
-	slog.Info("CoreC shutdown complete")
 	return 0
 }
 

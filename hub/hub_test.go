@@ -100,6 +100,13 @@ func TestParseDuration(t *testing.T) {
 	}
 }
 
+func mustStart(t *testing.T, eng core.Engine, cfg *core.Config) {
+	t.Helper()
+	if err := Start(eng, cfg, "config.yaml"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+}
+
 func TestStartStopWithoutAPI(t *testing.T) {
 	// When API listen is empty, Start should not create a server.
 	eng := &mockEngineForHub{}
@@ -115,7 +122,7 @@ func TestStartStopWithoutAPI(t *testing.T) {
 		},
 	}
 
-	Start(eng, cfg, "config.yaml")
+	mustStart(t, eng, cfg)
 
 	// No API server should be running — verify by checking that
 	// CloseServer returns nil (no server was created).
@@ -145,7 +152,7 @@ func TestStartStopWithAPI(t *testing.T) {
 		},
 	}
 
-	Start(eng, cfg, "config.yaml")
+	mustStart(t, eng, cfg)
 
 	// CloseServer is safe to call regardless of whether the listener
 	// goroutine has started yet, so no sleep needed.
@@ -173,7 +180,7 @@ func TestStartWithAPITimeouts(t *testing.T) {
 		},
 	}
 
-	Start(eng, cfg, "config.yaml")
+	mustStart(t, eng, cfg)
 	Stop()
 }
 
@@ -195,7 +202,7 @@ func TestStartWithInvalidTimeouts(t *testing.T) {
 
 	// Should not panic — invalid durations fall back to 0 (then route
 	// applies its own defaults).
-	Start(eng, cfg, "config.yaml")
+	mustStart(t, eng, cfg)
 	Stop()
 }
 
@@ -220,8 +227,8 @@ func TestStartIdempotent(t *testing.T) {
 		},
 	}
 
-	Start(eng, cfg, "config.yaml")
-	Start(eng, cfg, "config.yaml") // should replace, not panic
+	mustStart(t, eng, cfg)
+	mustStart(t, eng, cfg) // should replace, not panic
 	Stop()
 }
 
@@ -237,7 +244,7 @@ func TestStartWithAllowedOrigins(t *testing.T) {
 		},
 	}
 
-	Start(eng, cfg, "config.yaml")
+	mustStart(t, eng, cfg)
 	Stop()
 }
 
@@ -253,7 +260,7 @@ func TestStartWithRateLimit(t *testing.T) {
 		},
 	}
 
-	Start(eng, cfg, "config.yaml")
+	mustStart(t, eng, cfg)
 	Stop()
 }
 
@@ -275,7 +282,7 @@ func TestStartWithMetricsAddr(t *testing.T) {
 		},
 	}
 
-	Start(eng, cfg, "config.yaml")
+	mustStart(t, eng, cfg)
 	defer Stop()
 
 	// The dedicated server must serve /metrics without any auth header.
@@ -318,7 +325,7 @@ func TestStartWithAPIAndVerifyHealth(t *testing.T) {
 		},
 	}
 
-	Start(eng, cfg, "config.yaml")
+	mustStart(t, eng, cfg)
 
 	// Poll the health endpoint until the server is ready (replaces fixed sleep).
 	waitForHTTPReady(t, "http://"+addr+"/", 2*time.Second)

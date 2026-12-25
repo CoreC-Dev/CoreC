@@ -21,7 +21,7 @@ func parseDuration(s string) time.Duration {
 	return d
 }
 
-func Start(engine core.Engine, cfg *core.Config, configPath string) {
+func Start(engine core.Engine, cfg *core.Config, configPath string) error {
 	route.SetEngine(engine)
 	executor.Init(engine, cfg, configPath)
 
@@ -44,8 +44,9 @@ func Start(engine core.Engine, cfg *core.Config, configPath string) {
 			PprofAddr:         cfg.Global.API.PprofAddr,
 			MetricsAddr:       cfg.Global.API.MetricsAddr,
 		}
-		route.ReCreateServer(routeCfg)
+		return route.ReCreateServerWithError(routeCfg)
 	}
+	return nil
 }
 
 func Stop() {

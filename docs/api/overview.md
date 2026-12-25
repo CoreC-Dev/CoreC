@@ -5,7 +5,7 @@ description: CoreC RESTful API 与 WebSocket 接口总览，包含基础地址�
 
 # API 总览
 
-CoreC 核心内置一套 RESTful API 与 WebSocket 实时流接口，用于驱动管理、数据读写、配置热更新、规则控制及运行时监控。API 服务通过配置项 `global.api.listen` 启动；该配置项未设置（空字符串）时不启动任何 API 服务，**没有默认监听地址**。
+CoreC 核心内置一套 RESTful API 与 WebSocket 实时流接口，用于驱动管理、数据读写、配置热更新、规则控制及运行时监控。API 服务通过配置项 `global.api.listen` 启动；该配置项未设置（空字符串）时不启动任何 API 服务，**没有默认监听地址**。配置监听地址后，启动时端口绑定或 TLS 证书加载失败将使进程退出，不会继续以无管理面的状态运行。
 
 ## 基础信息
 

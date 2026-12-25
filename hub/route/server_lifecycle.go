@@ -2,6 +2,8 @@ package route
 
 import (
 	"context"
+	"crypto/tls"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/pprof"
@@ -16,42 +18,37 @@ import (
 const serverShutdownTimeout = 10 * time.Second
 
 func ReCreateServer(cfg *Config) {
-	serverMu.Lock()
-	// Cancel the previous server's lifecycle context to stop any
-	// background goroutines (e.g. rate-limiter eviction) and prevent
-	// accumulation on hot-reload.
-	if serverCancel != nil {
-		serverCancel()
-		serverCancel = nil
+	if err := ReCreateServerWithError(cfg); err != nil {
+		log.Errorln("%v", err)
 	}
+}
+
+// ReCreateServerWithError reports startup failures before publishing a new
+// handler. Reloading the same address only replaces the handler.
+func ReCreateServerWithError(cfg *Config) error {
+	serverMu.Lock()
+	defer serverMu.Unlock()
 
 	if cfg == nil || cfg.Addr == "" {
-		// Shut down the existing server if any.
-		if httpServer != nil {
-			_ = httpServer.Close()
-			httpServer = nil
-		}
-		if serverListener != nil {
-			_ = serverListener.Close()
-			serverListener = nil
-		}
-		serverAddr = ""
-		handlerPtr.Store(nil)
-		serverMu.Unlock()
-		return
+		closeAPILocked()
+		return nil
+	}
+	if cfg.Secret == "" {
+		return fmt.Errorf("API server refusing to start: api.secret is empty")
 	}
 
-	if cfg.Secret == "" {
-		serverMu.Unlock()
-		// Fail closed: an empty secret would leave every endpoint
-		// (including POST /write, PUT /configs, PATCH /rules/disable)
-		// publicly accessible. Refuse to start the server instead of
-		// silently running in an insecure mode. Operators must set
-		// api.secret in the configuration.
-		log.Errorln("API server refusing to start: api.secret is empty. " +
-			"An empty secret disables authentication and exposes all endpoints. " +
-			"Set api.secret in the configuration before starting the server.")
-		return
+	reuse := httpServer != nil && serverListener != nil && serverAddr == cfg.Addr
+	if !reuse {
+		server, ln, err := listenAPI(cfg)
+		if err != nil {
+			return err
+		}
+		closeAPILocked()
+		httpServer = server
+		serverListener = ln
+		serverAddr = cfg.Addr
+	} else if serverCancel != nil {
+		serverCancel()
 	}
 
 	now := time.Now()
@@ -75,41 +72,36 @@ func ReCreateServer(cfg *Config) {
 	h := http.Handler(newHandler)
 	handlerPtr.Store(&h)
 
-	// If the server is already running on the same address, the handler
-	// swap above is sufficient — no need to close/recreate the listener.
-	if httpServer != nil && serverListener != nil && serverAddr == cfg.Addr {
-		serverMu.Unlock()
+	if reuse {
 		log.Infoln("API server hot-reloaded at %s (zero-downtime handler swap)", cfg.Addr)
-		return
+		return nil
 	}
 
-	// Address changed or first startup: close the old listener if any.
-	if serverListener != nil {
-		_ = serverListener.Close()
-		serverListener = nil
+	go serveAPI(httpServer, serverListener, cfg.Addr)
+	startPprofServer(cfg)
+	startMetricsServer(cfg)
+	return nil
+}
+
+func closeAPILocked() {
+	if serverCancel != nil {
+		serverCancel()
+		serverCancel = nil
 	}
 	if httpServer != nil {
 		_ = httpServer.Close()
 		httpServer = nil
 	}
-
-	// Apply configured timeouts, falling back to defaults.
-	rht, rt, wt, it := resolveTimeouts(cfg)
-
-	// Create the listener upfront so a bind failure is reported
-	// synchronously rather than in the goroutine below.
-	ln, err := net.Listen("tcp", cfg.Addr)
-	if err != nil {
-		serverCancel = nil
-		handlerPtr.Store(nil)
-		serverAddr = ""
-		serverMu.Unlock()
-		log.Errorln("API server failed to bind %s: %v", cfg.Addr, err)
-		return
+	if serverListener != nil {
+		_ = serverListener.Close()
+		serverListener = nil
 	}
-	serverListener = ln
-	serverAddr = cfg.Addr
+	serverAddr = ""
+	handlerPtr.Store(nil)
+}
 
+func listenAPI(cfg *Config) (*http.Server, net.Listener, error) {
+	rht, rt, wt, it := resolveTimeouts(cfg)
 	server := &http.Server{
 		Handler:           atomicHandler{},
 		ReadHeaderTimeout: rht,
@@ -117,16 +109,22 @@ func ReCreateServer(cfg *Config) {
 		WriteTimeout:      wt,
 		IdleTimeout:       it,
 	}
-	httpServer = server
-	serverMu.Unlock()
+	if cfg.TLSCert != "" || cfg.TLSKey != "" {
+		if cfg.TLSCert == "" || cfg.TLSKey == "" {
+			return nil, nil, fmt.Errorf("API TLS requires both api.tls-cert and api.tls-key")
+		}
+		cert, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
+		if err != nil {
+			return nil, nil, fmt.Errorf("load API TLS certificate and key: %w", err)
+		}
+		server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
+	}
 
-	go serveAPI(server, ln, cfg)
-
-	// Start a separate pprof server if PprofAddr is configured.
-	startPprofServer(cfg)
-
-	// Start the dedicated metrics server if MetricsAddr is configured.
-	startMetricsServer(cfg)
+	ln, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("API server failed to bind %s: %w", cfg.Addr, err)
+	}
+	return server, ln, nil
 }
 
 // startMetricsServer starts the dedicated credential-free /metrics
@@ -191,12 +189,12 @@ func resolveTimeouts(cfg *Config) (rht, rt, wt, it time.Duration) {
 
 // serveAPI runs the HTTP server in a background goroutine. It logs
 // listen/startup messages and any serve errors.
-func serveAPI(server *http.Server, ln net.Listener, cfg *Config) {
-	log.Infoln("RESTful API listening at %s", cfg.Addr)
+func serveAPI(server *http.Server, ln net.Listener, addr string) {
+	log.Infoln("RESTful API listening at %s", addr)
 	var err error
-	if cfg.TLSCert != "" && cfg.TLSKey != "" {
+	if server.TLSConfig != nil {
 		log.Infoln("TLS enabled — using HTTPS")
-		err = server.ServeTLS(ln, cfg.TLSCert, cfg.TLSKey)
+		err = server.ServeTLS(ln, "", "")
 	} else {
 		err = server.Serve(ln)
 	}

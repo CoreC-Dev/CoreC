@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -85,31 +86,59 @@ func TestRunInvalidConfig(t *testing.T) {
 	}
 }
 
-func TestRunValidConfigWithSignal(t *testing.T) {
-	// This test runs the actual binary as a subprocess to avoid
-	// signal conflicts with the Go test framework.
+func TestRunAPIStartupFailure(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+
+	for _, tt := range []struct {
+		name, addr, tls, want string
+	}{
+		{"bind", busy.Addr().String(), "", "failed to bind"},
+		{"tls", "127.0.0.1:0", "    tls-cert: missing.crt\n    tls-key: missing.key\n", "API TLS"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfgPath := filepath.Join(dir, "config.yaml")
+			cfg := fmt.Sprintf("global:\n  api:\n    listen: %q\n    secret: test-secret\n%s", tt.addr, tt.tls)
+			if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			out, err := os.CreateTemp(dir, "stdout")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer out.Close()
+			args, flags, stdout, logger := os.Args, flag.CommandLine, os.Stdout, slog.Default()
+			defer func() {
+				os.Args, flag.CommandLine, os.Stdout = args, flags, stdout
+				slog.SetDefault(logger)
+			}()
+			os.Args, os.Stdout = []string{"corec", "-c", cfgPath}, out
+			resetFlags()
+			if code := runWithTimeout(t, 5*time.Second); code != 1 {
+				t.Errorf("run() = %d, want 1", code)
+			}
+			data, err := os.ReadFile(out.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			logs := string(data)
+			if !strings.Contains(logs, tt.want) || !strings.Contains(logs, "CoreC engine stopped") || strings.Contains(logs, "CoreC is running") {
+				t.Errorf("expected startup error and engine rollback without a running message:\n%s", logs)
+			}
+		})
+	}
+}
+
+func TestRunEmptyConfigWithSignal(t *testing.T) {
 	dir := t.TempDir()
-	cfgPath := filepath.Join(dir, "valid.yaml")
-	content := `
-global:
-  log-level: info
-drivers:
-  - name: d1
-    type: modbus-tcp
-    tags:
-      - name: t1
-        address: "0.0.0.0"
-        type: float32
-        interval: "5s"
-transports:
-  - name: t1
-    type: mqtt
-    settings:
-      broker: "tcp://localhost:1883"
-      topic: "test/topic"
-`
-	if err := os.WriteFile(cfgPath, []byte(content), 0o644); err != nil {
-		t.Fatalf("failed to write config: %v", err)
+	cfgPath := filepath.Join(dir, "empty.yaml")
+	if err := os.WriteFile(cfgPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	binPath := filepath.Join(dir, "corec.test")
@@ -117,8 +146,9 @@ transports:
 		t.Fatalf("failed to build binary: %v", err)
 	}
 
-	// Start the subprocess with a stdout pipe to detect readiness.
-	cmd := exec.Command(binPath, "-config", cfgPath)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binPath, "-config", cfgPath)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatalf("failed to create stdout pipe: %v", err)
@@ -127,30 +157,29 @@ transports:
 		t.Fatalf("failed to start subprocess: %v", err)
 	}
 
-	// Wait for the process to produce its first output (the banner),
-	// proving it has started executing, then send SIGTERM.
 	scanner := bufio.NewScanner(stdout)
-	ready := make(chan struct{})
-	go func() {
-		if scanner.Scan() {
-			close(ready)
+	var ready, stopped bool
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.Contains(line, "CoreC is running") {
+			ready = true
+			if err := terminateProcess(cmd.Process); err != nil {
+				t.Error(err)
+			}
 		}
-	}()
-	select {
-	case <-ready:
-	case <-time.After(5 * time.Second):
-		t.Fatal("subprocess did not produce any output within 5s")
+		if strings.Contains(line, "CoreC shutdown complete") {
+			stopped = true
+		}
 	}
-	_ = terminateProcess(cmd.Process)
-
+	if err := scanner.Err(); err != nil {
+		t.Error(err)
+	}
 	err = cmd.Wait()
-	if err != nil {
-		// SIGTERM causes exit code 1 by default, but our code returns 0.
-		// Check if it's a signal:terminated error (expected if the process
-		// didn't catch the signal in time).
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			_ = exitErr
-		}
+	if !ready {
+		t.Fatalf("empty config did not reach running state: %v", err)
+	}
+	if runtime.GOOS != "windows" && (err != nil || !stopped) {
+		t.Fatalf("expected clean shutdown after SIGTERM, stopped=%v, err=%v", stopped, err)
 	}
 }
 
