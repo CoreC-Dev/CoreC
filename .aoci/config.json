@@ -279,65 +279,88 @@
     ]
   },
   "cognition_budget": {
-    "version": "cognition-budget-policy/v1",
+    "version": "cognition-budget-policy/v2",
     "mode": "enforce",
     "whole_index": {
       "target_tokens": 200000,
       "warning_tokens": 300000,
       "max_tokens": 400000
     },
-    "r": [
-      {
-        "min_c": 1,
-        "max_c": 4,
-        "target_tokens": 25,
-        "max_tokens": 50
-      },
-      {
-        "min_c": 5,
-        "max_c": 7,
-        "target_tokens": 45,
-        "max_tokens": 90
-      },
-      {
-        "min_c": 8,
-        "max_c": 8,
-        "target_tokens": 70,
-        "max_tokens": 140
-      },
-      {
-        "min_c": 9,
-        "max_c": 9,
-        "target_tokens": 90,
-        "max_tokens": 180
-      }
-    ],
-    "s": [
-      {
-        "min_c": 1,
-        "max_c": 4,
-        "target_tokens": 20,
-        "max_tokens": 40
-      },
-      {
-        "min_c": 5,
-        "max_c": 7,
-        "target_tokens": 40,
-        "max_tokens": 80
-      },
-      {
-        "min_c": 8,
-        "max_c": 8,
-        "target_tokens": 70,
-        "max_tokens": 140
-      },
-      {
-        "min_c": 9,
-        "max_c": 9,
-        "target_tokens": 100,
-        "max_tokens": 200
-      }
-    ]
+    "fields": {
+      "f": [
+        {
+          "min_c": 1,
+          "max_c": 4,
+          "max_runes": 240,
+          "max_bytes": 480
+        },
+        {
+          "min_c": 5,
+          "max_c": 7,
+          "max_runes": 240,
+          "max_bytes": 480
+        },
+        {
+          "min_c": 8,
+          "max_c": 9,
+          "max_runes": 240,
+          "max_bytes": 480
+        }
+      ],
+      "r": [
+        {
+          "min_c": 1,
+          "max_c": 4,
+          "max_runes": 152,
+          "max_bytes": 152,
+          "target_bytes": 75
+        },
+        {
+          "min_c": 5,
+          "max_c": 7,
+          "max_runes": 272,
+          "max_bytes": 272,
+          "target_bytes": 135
+        },
+        {
+          "min_c": 8,
+          "max_c": 8,
+          "max_runes": 360,
+          "max_bytes": 422,
+          "target_bytes": 210
+        },
+        {
+          "min_c": 9,
+          "max_c": 9,
+          "max_runes": 360,
+          "max_bytes": 542,
+          "target_bytes": 270
+        }
+      ],
+      "s": [
+        {
+          "min_c": 1,
+          "max_c": 3,
+          "max_runes": 50,
+          "max_bytes": 100,
+          "target_bytes": 60
+        },
+        {
+          "min_c": 4,
+          "max_c": 7,
+          "max_runes": 200,
+          "max_bytes": 400,
+          "target_bytes": 120
+        },
+        {
+          "min_c": 8,
+          "max_c": 9,
+          "max_runes": 600,
+          "max_bytes": 1200,
+          "target_bytes": 300
+        }
+      ]
+    }
   },
   "installed_agents": [],
   "automation": {
