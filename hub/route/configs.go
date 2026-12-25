@@ -2,13 +2,42 @@ package route
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/CoreC-Dev/CoreC/core"
 )
+
+// IfMatch preserves the distinction between an absent condition and an empty header.
+type IfMatch []string
+
+// Matches uses strong comparison against the executor's quoted, comma-free tag.
+// An empty current tag means there is no active configuration.
+func (h IfMatch) Matches(current string) bool {
+	if h == nil {
+		return true
+	}
+	if current == "" {
+		return false
+	}
+	if len(h) == 1 && strings.TrimSpace(h[0]) == "*" {
+		return true
+	}
+	for _, line := range h {
+		for tag := range strings.SplitSeq(line, ",") {
+			if strings.TrimSpace(tag) == current {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var ErrConfigChanged = errors.New("configuration changed; reload and review the diff before applying")
 
 type putConfigRequest struct {
 	Path    string `json:"path"`
@@ -77,7 +106,7 @@ func getConfigsRaw(w http.ResponseWriter, r *http.Request) {
 		renderInternalError(w, r, fmt.Errorf("raw config endpoint not wired"))
 		return
 	}
-	yamlText, err := GetRawConfigFunc()
+	yamlText, etag, err := GetRawConfigFunc()
 	if err != nil {
 		slog.Error("failed to produce raw config",
 			"method", r.Method,
@@ -87,6 +116,8 @@ func getConfigsRaw(w http.ResponseWriter, r *http.Request) {
 		renderInternalError(w, r, err)
 		return
 	}
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	if _, err := io.WriteString(w, yamlText); err != nil {
@@ -189,7 +220,12 @@ func updateConfigs(w http.ResponseWriter, r *http.Request) {
 		renderInternalError(w, r, fmt.Errorf("config reload endpoint not wired"))
 		return
 	}
-	if err := ReloadFunc(req.Path, req.Payload, r.RemoteAddr); err != nil {
+	etag, err := ReloadFunc(req.Path, req.Payload, r.RemoteAddr, r.Header.Values("If-Match"))
+	if err != nil {
+		if errors.Is(err, ErrConfigChanged) {
+			renderError(w, r, http.StatusPreconditionFailed, ErrConfigChanged.Error())
+			return
+		}
 		// Config parse/validation failures are the caller's to fix:
 		// surface the reason verbatim with a 400. The messages name
 		// configuration fields (driver/rule/tag names, type lists) and
@@ -213,6 +249,7 @@ func updateConfigs(w http.ResponseWriter, r *http.Request) {
 		renderInternalError(w, r, err)
 		return
 	}
+	w.Header().Set("ETag", etag)
 	slog.Info("config updated",
 		"method", r.Method,
 		"action", "reload",

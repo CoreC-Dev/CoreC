@@ -46,9 +46,9 @@ func TestUpdateConfigsAuditLog(t *testing.T) {
 	defer ts.Close()
 
 	called := false
-	ReloadFunc = func(path, payload, remote string) error {
+	ReloadFunc = func(path, payload, remote string, condition IfMatch) (string, error) {
 		called = true
-		return nil
+		return `"new"`, nil
 	}
 	defer func() { ReloadFunc = nil }()
 
@@ -91,8 +91,8 @@ func TestUpdateConfigsAuditLogFailure(t *testing.T) {
 	ts := newTestServer("", eng)
 	defer ts.Close()
 
-	ReloadFunc = func(path, payload, remote string) error {
-		return errors.New("config parse error")
+	ReloadFunc = func(path, payload, remote string, condition IfMatch) (string, error) {
+		return "", errors.New("config parse error")
 	}
 	defer func() { ReloadFunc = nil }()
 

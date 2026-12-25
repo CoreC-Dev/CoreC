@@ -611,8 +611,8 @@ func (e fixableConfigErr) ClientFixable() bool { return true }
 
 func TestUpdateConfigsErrorClassification(t *testing.T) {
 	t.Run("validation failure answers 400 with the reason", func(t *testing.T) {
-		ReloadFunc = func(path, payload, remote string) error {
-			return fixableConfigErr{msg: "config validation failed: duplicate driver name: plc1"}
+		ReloadFunc = func(path, payload, remote string, condition IfMatch) (string, error) {
+			return "", fixableConfigErr{msg: "config validation failed: duplicate driver name: plc1"}
 		}
 		defer func() { ReloadFunc = nil }()
 
@@ -634,8 +634,8 @@ func TestUpdateConfigsErrorClassification(t *testing.T) {
 	})
 
 	t.Run("apply failure stays a masked 500", func(t *testing.T) {
-		ReloadFunc = func(path, payload, remote string) error {
-			return errors.New("failed to add transport mqtt1: connection refused to 10.0.0.5:1883")
+		ReloadFunc = func(path, payload, remote string, condition IfMatch) (string, error) {
+			return "", errors.New("failed to add transport mqtt1: connection refused to 10.0.0.5:1883")
 		}
 		defer func() { ReloadFunc = nil }()
 

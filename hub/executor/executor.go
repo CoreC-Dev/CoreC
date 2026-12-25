@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"crypto/rand"
 	"fmt"
 	"log/slog"
 	"os"
@@ -21,24 +22,35 @@ var (
 	mux        sync.Mutex
 	engine     core.Engine
 	currentCfg *core.Config
+	configETag string
 	configPath string
 )
+
+// publishConfigLocked assigns an opaque revision even across restarts and
+// identical reloads. Tags disclose nothing about the plaintext credentials.
+func publishConfigLocked(cfg *core.Config) {
+	currentCfg = cfg
+	configETag = ""
+	if cfg != nil {
+		configETag = `"` + rand.Text() + `"`
+	}
+}
 
 // Init initializes the executor with the active engine, config, and file path.
 func Init(e core.Engine, initialCfg *core.Config, path string) {
 	mux.Lock()
 	engine = e
-	currentCfg = initialCfg
+	publishConfigLocked(initialCfg)
 	configPath = path
 	mux.Unlock()
 
-	route.ReloadFunc = ReloadWithOrigin
+	route.ReloadFunc = reloadIfMatch
 	route.PatchFunc = PatchWithOrigin
 	route.GetConfigFunc = CurrentConfig
 	// Expose the raw config (GET /configs/raw) and the dry-run
 	// validator (POST /configs/validate) to the route layer (executor →
 	// route, never the reverse).
-	route.GetRawConfigFunc = RawConfigYAML
+	route.GetRawConfigFunc = rawConfigSnapshot
 	route.ValidateFunc = Validate
 	// Server-side config backups (GET/POST /configs/backups,
 	// GET /configs/backups/{name}, POST /configs/backups/{name}/restore):
@@ -75,6 +87,10 @@ func ParseWithBytes(buf []byte) (*core.Config, error) {
 	mux.Lock()
 	p := configPath
 	mux.Unlock()
+	return parseWithBasePath(buf, p)
+}
+
+func parseWithBasePath(buf []byte, p string) (*core.Config, error) {
 	baseDir := ""
 	if p != "" {
 		baseDir = filepath.Dir(p)
@@ -115,17 +131,22 @@ func Validate(payload string) (warnings []string, err error) {
 // Dashboard's Config Center can populate its editor with the server's real
 // config, including secrets.
 func RawConfigYAML() (string, error) {
+	text, _, err := rawConfigSnapshot()
+	return text, err
+}
+
+func rawConfigSnapshot() (text, etag string, err error) {
 	mux.Lock()
-	cfg := currentCfg
+	cfg, etag := currentCfg, configETag
 	mux.Unlock()
 	if cfg == nil {
-		return "", fmt.Errorf("no active configuration")
+		return "", "", fmt.Errorf("no active configuration")
 	}
 	data, err := yaml.Marshal(sourceProjection(cfg))
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal config: %w", err)
+		return "", "", fmt.Errorf("failed to marshal config: %w", err)
 	}
-	return string(data), nil
+	return string(data), etag, nil
 }
 
 // resolveConfigPath validates and resolves a client-supplied config file path
@@ -134,10 +155,7 @@ func RawConfigYAML() (string, error) {
 // prevents authenticated callers from reading arbitrary files such as
 // ../../etc/passwd via the PUT /configs endpoint.
 func resolveConfigPath(requested string) (string, error) {
-	mux.Lock()
-	base := configPath
-	mux.Unlock()
-
+	base := configPath // caller holds mux
 	if base == "" {
 		return "", fmt.Errorf("no base config path is set; cannot resolve relative path")
 	}
@@ -182,20 +200,35 @@ func Reload(path, payload string) error {
 // ReloadWithOrigin is Reload with the mutation origin recorded in the
 // config audit trail: remote is the API caller's address.
 func ReloadWithOrigin(path, payload, remote string) error {
+	_, err := reloadIfMatch(path, payload, remote, nil)
+	return err
+}
+
+// Keep the precondition, engine mutation, persistence and returned revision
+// in the same critical section as PATCH and direct ApplyConfig calls.
+func reloadIfMatch(path, payload, remote string, condition route.IfMatch) (string, error) {
+	mux.Lock()
+	defer mux.Unlock()
+	if !condition.Matches(configETag) {
+		return "", route.ErrConfigChanged
+	}
+	if err := reloadLocked(path, payload, remote); err != nil {
+		return "", err
+	}
+	return configETag, nil
+}
+
+func reloadLocked(path, payload, remote string) error {
+	targetPath := configPath
 	var (
 		cfg *core.Config
 		err error
 	)
 
 	if payload != "" {
-		cfg, err = ParseWithBytes([]byte(payload))
+		cfg, err = parseWithBasePath([]byte(payload), configPath)
 	} else {
-		targetPath := path
-		if targetPath == "" {
-			mux.Lock()
-			targetPath = configPath
-			mux.Unlock()
-		} else {
+		if path != "" {
 			// Validate the client-supplied path to prevent traversal attacks.
 			// Path rejections are client-fixable: the request's path field is
 			// at fault and the message names it without internal details —
@@ -210,11 +243,6 @@ func ReloadWithOrigin(path, payload, remote string) error {
 			return NewConfigError(fmt.Errorf("no config path specified"))
 		}
 		cfg, err = ParseWithPath(targetPath)
-		if err == nil && path != "" {
-			mux.Lock()
-			configPath = targetPath
-			mux.Unlock()
-		}
 	}
 
 	if err != nil {
@@ -239,9 +267,10 @@ func ReloadWithOrigin(path, payload, remote string) error {
 		slog.Warn(w)
 	}
 
-	if err := ApplyConfig(cfg, false); err != nil {
+	if err := applyConfigLocked(cfg, false); err != nil {
 		return err
 	}
+	configPath = targetPath
 
 	// Audit the accepted change: the apply succeeded, so the
 	// engine now runs this config; the persist below is best-effort.
@@ -257,9 +286,7 @@ func ReloadWithOrigin(path, payload, remote string) error {
 	// config file. Skip silently if no configPath is set (empty-config startup
 	// with no file to write to).
 	if payload != "" {
-		mux.Lock()
 		p := configPath
-		mux.Unlock()
 		if p != "" {
 			// Auto-snapshot (server-side config backups): copy the current
 			// on-disk config into the backup set immediately BEFORE it is
@@ -378,7 +405,9 @@ func applyPatchLogFormat(raw any, remote string) error {
 	}
 	log.Init(log.Level(), format)
 	if currentCfg != nil {
-		currentCfg.Global.LogFormat = format
+		next := *currentCfg
+		next.Global.LogFormat = format
+		publishConfigLocked(&next)
 	}
 	slog.Info("log format patched", "format", format)
 	recordConfigAudit(core.ConfigAuditEntry{
@@ -411,7 +440,9 @@ func applyPatchStaleThreshold(raw any, remote string) error {
 	}
 	patcher.SetStaleThreshold(d)
 	if currentCfg != nil {
-		currentCfg.Global.Engine.StaleThreshold = stStr
+		next := *currentCfg
+		next.Global.Engine.StaleThreshold = stStr
+		publishConfigLocked(&next)
 	}
 	recordConfigAudit(core.ConfigAuditEntry{
 		At:     time.Now(),
@@ -441,7 +472,9 @@ func applyPatchLogLevel(raw any, remote string) error {
 	}
 	log.SetLevel(l)
 	if currentCfg != nil {
-		currentCfg.Global.LogLevel = lvl
+		next := *currentCfg
+		next.Global.LogLevel = lvl
+		publishConfigLocked(&next)
 	}
 	slog.Info("log level patched", "level", lvl)
 	recordConfigAudit(core.ConfigAuditEntry{
@@ -503,11 +536,8 @@ func removeNamedRule(cfg *core.Config, name string) bool {
 // it to 404).
 func removeResource(kind, name, remote string, drop func(*core.Config) bool) error {
 	mux.Lock()
-	var snapshot *core.Config
-	if currentCfg != nil {
-		snapshot = cloneForMutation(currentCfg)
-	}
-	mux.Unlock()
+	defer mux.Unlock()
+	snapshot := cloneForMutation(currentCfg)
 	if snapshot == nil {
 		return fmt.Errorf("no active configuration")
 	}
@@ -518,7 +548,7 @@ func removeResource(kind, name, remote string, drop func(*core.Config) bool) err
 	if err != nil {
 		return fmt.Errorf("failed to re-marshal config: %w", err)
 	}
-	if err := ReloadWithOrigin("", string(payload), remote); err != nil {
+	if err := reloadLocked("", string(payload), remote); err != nil {
 		return err
 	}
 	recordConfigAudit(core.ConfigAuditEntry{

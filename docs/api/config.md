@@ -158,6 +158,8 @@ GET /configs/projection?scope=drivers&name=plc1
 
 `GET /configs/raw` 返回**展开后的内存配置**全文（YAML 文本，`Content-Type: application/yaml; charset=utf-8`）：配置文件中的 `${ENV_VAR}` 占位符在加载时已替换为当前值，API Secret 与驱动/传输凭据以**明文**回显，供 Dashboard 配置中心编辑器使用。该端点与 `GET /configs` 的脱敏概要不同，仅供已认证调用者访问。
 
+响应头 `ETag` 是与本次 YAML 同一活动快照绑定的强版本标识。请将其与编辑底稿一起保存（包括双引号），而不是在提交前重新获取版本。重新加载、运行时补丁或进程重启都可能改变版本。
+
 ```bash
 curl http://localhost:9090/configs/raw \
   -H "Authorization: Bearer corec-secret-token"
@@ -226,7 +228,10 @@ Content-Type: application/json
 ```http
 PUT /configs
 Content-Type: application/json
+If-Match: "example-version"
 ```
+
+`If-Match` 可选。建议原样发送编辑底稿的 `ETag`；省略时不检查版本，兼容无条件重载。支持强标签列表；`*` 只检查是否存在活动配置，不能防止覆盖并发修改。允许的跨域来源可发送 `If-Match` 并读取 `ETag`。
 
 #### 请求体
 
@@ -267,7 +272,11 @@ Content-Type: application/json
 
 #### 重载成功 — `204 No Content`
 
-无响应体。
+无响应体。响应头 `ETag` 为本次成功重载产生的版本，可供基于本次结果的后续编辑使用。
+
+#### 版本冲突 — `412 Precondition Failed`
+
+服务端在应用锁内检查 `If-Match`。不匹配时不切换配置路径、不修改引擎、不备份或写盘，也不记录成功变更。请保留草稿，重新获取 `GET /configs/raw`，查看差异并合并修改，确认后再提交；不要自动换用新版本重试。
 
 #### 配置无效 — `400 Bad Request`
 

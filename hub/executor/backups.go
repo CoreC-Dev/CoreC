@@ -92,11 +92,8 @@ func nextBackupStamp() int64 {
 // saveConfigBackup writes data as a new timestamped backup file (0o600) and
 // prunes the set down to configBackupMax entries. Returns the backup's file
 // name.
-func saveConfigBackup(data []byte) (string, error) {
-	dir, err := backupDir()
-	if err != nil {
-		return "", err
-	}
+func saveConfigBackup(path string, data []byte) (string, error) {
+	dir := filepath.Join(filepath.Dir(path), backupDirName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("failed to create config backup directory: %w", err)
 	}
@@ -185,7 +182,7 @@ func snapshotExistingConfig(path string) {
 			"path", path, "error", err)
 		return
 	}
-	if _, err := saveConfigBackup(data); err != nil {
+	if _, err := saveConfigBackup(path, data); err != nil {
 		slog.Warn("config backup failed; reload proceeds without a new snapshot",
 			"error", err)
 	}
@@ -284,7 +281,7 @@ func CreateConfigBackup() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to read active config file: %w", err)
 	}
-	return saveConfigBackup(data)
+	return saveConfigBackup(p, data)
 }
 
 // RestoreConfigBackup restores the named backup through the full reload

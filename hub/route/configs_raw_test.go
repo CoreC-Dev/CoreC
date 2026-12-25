@@ -29,7 +29,7 @@ func TestGetConfigsRaw(t *testing.T) {
 	}()
 
 	// Return a config with real secrets in plaintext.
-	GetRawConfigFunc = func() (string, error) {
+	GetRawConfigFunc = func() (string, string, error) {
 		cfg := &core.Config{
 			Global: core.GlobalConfig{
 				LogLevel: "info",
@@ -46,9 +46,9 @@ func TestGetConfigsRaw(t *testing.T) {
 		}
 		data, err := yaml.Marshal(cfg)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
-		return string(data), nil
+		return string(data), `"raw-1"`, nil
 	}
 
 	ts := httptest.NewServer(router(context.Background(), "secret-123", nil, 0, true, false))
@@ -74,6 +74,9 @@ func TestGetConfigsRaw(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /configs/raw: got %d, want 200", resp.StatusCode)
+	}
+	if got := resp.Header.Get("ETag"); got != `"raw-1"` {
+		t.Fatalf("raw ETag = %q", got)
 	}
 	ct := resp.Header.Get("Content-Type")
 	if !strings.HasPrefix(ct, "application/yaml") {

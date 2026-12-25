@@ -33,19 +33,19 @@ func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 			switch {
 			case allowAll:
 				w.Header().Set("Access-Control-Allow-Origin", "*")
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-				w.Header().Set("Access-Control-Max-Age", strconv.Itoa(corsMaxAgeSeconds))
 			case origin != "" && allowed[origin]:
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Vary", "Origin")
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-				w.Header().Set("Access-Control-Max-Age", strconv.Itoa(corsMaxAgeSeconds))
 			case origin != "":
 				// Origin not in allowlist — emit Vary so caches don't serve
 				// a cross-origin response to a different origin.
 				w.Header().Set("Vary", "Origin")
+			}
+			if allowAll || (origin != "" && allowed[origin]) {
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, If-Match")
+				w.Header().Set("Access-Control-Expose-Headers", "ETag")
+				w.Header().Set("Access-Control-Max-Age", strconv.Itoa(corsMaxAgeSeconds))
 			}
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)

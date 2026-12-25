@@ -103,11 +103,11 @@ var (
 	pprofMu          sync.Mutex // protects pprofServer and metricsServer
 	engine           core.Engine
 	engineMu         sync.RWMutex
-	ReloadFunc       func(path, payload, remote string) error
+	ReloadFunc       func(path, payload, remote string, condition IfMatch) (string, error)
 	PatchFunc        func(patch map[string]any, remote string) error
 	GetConfigFunc    func() *core.Config
-	GetRawConfigFunc func() (string, error)                 // GET /configs/raw — full YAML with secrets in plaintext
-	ValidateFunc     func(payload string) ([]string, error) // POST /configs/validate — dry-run; returns idle warnings + error
+	GetRawConfigFunc func() (yamlText, etag string, err error) // GET /configs/raw — full YAML with secrets in plaintext
+	ValidateFunc     func(payload string) ([]string, error)    // POST /configs/validate — dry-run; returns idle warnings + error
 
 	// Server-side config backup slots, implemented by hub/executor (see
 	// backups.go there): GET/POST /configs/backups, GET

@@ -13,7 +13,10 @@ import (
 func ApplyConfig(cfg *core.Config, force bool) error {
 	mux.Lock()
 	defer mux.Unlock()
+	return applyConfigLocked(cfg, force)
+}
 
+func applyConfigLocked(cfg *core.Config, force bool) error {
 	if engine == nil {
 		return fmt.Errorf("engine not initialized in executor")
 	}
@@ -106,7 +109,7 @@ func ApplyConfig(cfg *core.Config, force bool) error {
 		}
 	}
 
-	currentCfg = cfg
+	publishConfigLocked(cfg)
 	slog.Info("configuration reload completed successfully")
 	return nil
 }
