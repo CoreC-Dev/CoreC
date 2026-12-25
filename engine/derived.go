@@ -117,8 +117,7 @@ type derivedTagEvaluator struct {
 	wg      sync.WaitGroup
 }
 
-// newDerivedTagEvaluator compiles all derived tag configs. Returns nil (no
-// error) when the config is empty — the engine simply has no evaluator.
+// newDerivedTagEvaluator returns an evaluator with no tasks for an empty config.
 func newDerivedTagEvaluator(configs []core.DerivedTagConfig, cache *LatestCache, dataBus *DataBus) (*derivedTagEvaluator, error) {
 	if len(configs) == 0 {
 		return &derivedTagEvaluator{}, nil
@@ -279,7 +278,10 @@ func (d *derivedTagEvaluator) runTask(ctx context.Context, wg *sync.WaitGroup, t
 
 // evaluate computes one derived tag and pushes the result to the data bus.
 func (d *derivedTagEvaluator) evaluate(tag *compiledDerivedTag) {
-	snapshot := d.cache.GetAll()
+	var snapshot map[string]core.DataPoint
+	if len(tag.vars) != 0 {
+		snapshot = d.cache.GetAll()
+	}
 	env, missing, stale := buildEnv(tag.vars, tag.qualified, snapshot, d.cache, tag.staleGuard)
 
 	if len(missing) > 0 && tag.onMissing == onMissingSkip {
@@ -332,7 +334,7 @@ func (d *derivedTagEvaluator) evaluate(tag *compiledDerivedTag) {
 	d.dataBus.Push(point)
 }
 
-// buildEnv constructs the evaluation environment from the cache snapshot.
+// buildEnv resolves bare names from the snapshot and qualified pairs from the cache.
 // Returns the env, the list of missing tags, and whether any tag is stale.
 func buildEnv(
 	vars []string,
@@ -363,8 +365,8 @@ func buildEnv(
 		driverEnv[tag] = 0
 	}
 
-	// Unqualified refs resolve against the flattened snapshot: the last
-	// driver (sorted-name order) with the tag name wins.
+	// For duplicate bare names, the last driver visited by GetAll wins:
+	// ascending shard index, then sorted driver name within each shard.
 	for _, v := range vars {
 		dp, ok := snapshot[v]
 		if !ok {
