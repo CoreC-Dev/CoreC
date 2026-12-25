@@ -1,6 +1,7 @@
 package route
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -38,6 +39,81 @@ func (m *mockOfflineBufferEngine) FlushBatchesDropped() uint64 {
 
 func (m *mockOfflineBufferEngine) OfflineBufferEvictions() uint64 {
 	return m.evicted
+}
+
+func TestOfflineBufferStatusEndpoints(t *testing.T) {
+	for _, tc := range []struct {
+		status core.OfflineBufferStatus
+		reason string
+	}{
+		{core.OfflineBufferStatus{State: core.OfflineBufferDisabled}, ""},
+		{core.OfflineBufferStatus{Requested: true, State: core.OfflineBufferUnavailable}, "offline buffer unavailable"},
+		{core.OfflineBufferStatus{Requested: true, Required: true, State: core.OfflineBufferDegraded, WriteErrors: 2}, "offline buffer degraded"},
+		{core.OfflineBufferStatus{Requested: true, Required: true, State: core.OfflineBufferActive, WriteErrors: 2}, ""},
+	} {
+		t.Run(string(tc.status.State), func(t *testing.T) {
+			const secret = "test-secret"
+			eng := &mockOfflineBufferEngine{}
+			eng.stats = core.EngineStats{Status: core.EngineStatusRunning, OfflineBuffer: tc.status}
+			ts := newTestServer(secret, eng)
+			defer ts.Close()
+
+			live := authedGet(t, ts, "/healthz/live", "")
+			var health map[string]string
+			decodeJSON(t, live, &health)
+			if live.StatusCode != http.StatusOK || health["status"] != "alive" {
+				t.Fatalf("liveness = %d %v", live.StatusCode, health)
+			}
+			ready := authedGet(t, ts, "/healthz/ready", "")
+			var result notReadyHealthResponse
+			decodeJSON(t, ready, &result)
+			if tc.reason == "" {
+				if ready.StatusCode != http.StatusOK || result.Status != "ready" {
+					t.Fatalf("expected ready, got %d %+v", ready.StatusCode, result)
+				}
+			} else if ready.StatusCode != http.StatusServiceUnavailable || result.Status != "not_ready" || result.Reason != tc.reason {
+				t.Fatalf("expected 503 %q, got %d %+v", tc.reason, ready.StatusCode, result)
+			}
+
+			resp := authedGet(t, ts, "/stats", secret)
+			var stats struct {
+				Buffer core.OfflineBufferStatus `json:"offline_buffer"`
+			}
+			decodeJSON(t, resp, &stats)
+			if resp.StatusCode != http.StatusOK || stats.Buffer != tc.status {
+				t.Fatalf("stats = %d %+v, want %+v", resp.StatusCode, stats.Buffer, tc.status)
+			}
+			resp = authedGet(t, ts, "/metrics", secret)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("metrics: %d, err=%v", resp.StatusCode, err)
+			}
+			checkOfflineBufferMetrics(t, string(body), tc.status)
+		})
+	}
+}
+
+func checkOfflineBufferMetrics(t *testing.T, body string, status core.OfflineBufferStatus) {
+	t.Helper()
+	want := []string{
+		"# TYPE corec_offline_buffer_state gauge",
+		"# TYPE corec_offline_buffer_write_errors_total counter",
+		fmt.Sprintf("corec_offline_buffer_write_errors_total %d", status.WriteErrors),
+		"corec_offline_buffer_pending 0",
+	}
+	for _, state := range []string{"disabled", "active", "degraded", "unavailable"} {
+		value := 0
+		if state == string(status.State) {
+			value = 1
+		}
+		want = append(want, fmt.Sprintf("corec_offline_buffer_state{state=%q} %d", state, value))
+	}
+	for _, line := range want {
+		if !strings.Contains(body, line+"\n") {
+			t.Errorf("metrics missing %q", line)
+		}
+	}
 }
 
 // TestWriteOfflineBufferMetricsDirect verifies that when the engine satisfies

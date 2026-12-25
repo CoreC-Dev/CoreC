@@ -45,19 +45,33 @@ func (r *engineRuntime) Start(ctx context.Context, config *core.Config) error {
 	r.parentCtx = ctx
 	r.ctx, r.cancel = context.WithCancel(ctx)
 	r.eng.stats.startTime = time.Now()
-	r.status = core.EngineStatusRunning
+	// Publish running only after startup (including the buffer probe) succeeds.
+	r.status = core.EngineStatusStopped
 	// Clear stale state from any previous run (e.g. after Reload→Stop→Start).
 	r.eng.driverReg.drivers = make(map[string]core.Driver)
 	r.eng.transportMgr.transports = make(map[string]core.Transport)
 	r.eng.transportMgr.batchers = make(map[string]*transportBatcher)
 	r.eng.transportMgr.routes = make(map[string]*deliveryRoute)
 	r.eng.transportMgr.offlineBuffer = nil
+	r.eng.transportMgr.bufferRequested = config.Global.Buffer.Enabled
+	r.eng.transportMgr.bufferRequired = config.Global.Buffer.Required
 	r.eng.transportMgr.transportCancels = make(map[string]context.CancelFunc)
 	r.eng.driverReg.tagGroups = make(map[string]map[string]string)
 	r.eng.mu.Unlock()
 
+	// Engine tuning can open persistence files before the buffer is initialized.
+	var started bool
+	defer func() {
+		if !started {
+			r.rollbackStart()
+		}
+	}()
+
 	// Apply engine tuning from global config (overrides defaults).
 	if err := r.applyEngineConfig(&config.Global.Engine); err != nil {
+		return err
+	}
+	if err := r.eng.transportMgr.initOfflineBuffer(config.Global.Buffer); err != nil {
 		return err
 	}
 
@@ -69,38 +83,11 @@ func (r *engineRuntime) Start(ctx context.Context, config *core.Config) error {
 	}
 	r.eng.writes.commandSem = make(chan struct{}, r.eng.writes.commandConcurrency)
 
-	// Initialize offline buffer if configured and enabled.
-	if config.Global.Buffer.Enabled && config.Global.Buffer.Path != "" {
-		ob, err := NewOfflineBuffer(config.Global.Buffer.Path, config.Global.Buffer.MaxSize)
-		if err != nil {
-			slog.Error("failed to initialize offline buffer, continuing without it", "error", err)
-		} else {
-			ob.onEvict = r.eng.transportMgr.recordEviction
-			r.eng.mu.Lock()
-			r.eng.transportMgr.offlineBuffer = ob
-			r.eng.mu.Unlock()
-			slog.Info("offline buffer enabled",
-				"path", config.Global.Buffer.Path,
-				"max-size", config.Global.Buffer.MaxSize,
-				"pending", ob.Len(),
-			)
-		}
-	}
-
 	slog.Info("CoreC engine starting",
 		"drivers", len(config.Drivers),
 		"transports", len(config.Transports),
 		"rules", len(config.Rules),
 	)
-
-	// rollback cleans up any partially-started components if Start fails.
-	var started bool
-	defer func() {
-		if started {
-			return
-		}
-		r.rollbackStart()
-	}()
 
 	if err := r.eng.lifecycle.startScheduler(); err != nil {
 		return err
@@ -151,6 +138,9 @@ func (r *engineRuntime) Start(ctx context.Context, config *core.Config) error {
 	// Start topology auto-discovery if node config is present.
 	r.eng.lifecycle.startDiscovery(config)
 
+	r.eng.mu.Lock()
+	r.status = core.EngineStatusRunning
+	r.eng.mu.Unlock()
 	started = true
 	slog.Info("CoreC engine started successfully")
 	return nil
@@ -306,6 +296,11 @@ func (r *engineRuntime) rollbackStart() {
 	// Wait for processing/listener goroutines to exit so the engine is
 	// fully quiesced before a potential retry.
 	r.wg.Wait()
+	r.eng.writes.deadLetters.store.close()
+	r.eng.writes.writeAudits.close()
+	if r.eng.processing.alerts != nil {
+		r.eng.processing.alerts.stop()
+	}
 }
 
 // stopComponents stops all runtime components (drivers, batchers,

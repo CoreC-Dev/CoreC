@@ -80,6 +80,7 @@ func (s *statsCollector) Stats() core.EngineStats {
 
 	return core.EngineStats{
 		Status:         s.eng.runtime.status,
+		OfflineBuffer:  s.offlineBufferStatus(),
 		Uptime:         uptime,
 		Drivers:        len(s.eng.driverReg.drivers),
 		Transports:     len(s.eng.transportMgr.transports),
@@ -92,6 +93,31 @@ func (s *statsCollector) Stats() core.EngineStats {
 		DriverStats:    driverStats,
 		TransportStats: transportStats,
 	}
+}
+
+// Caller holds eng.mu for the startup policy and shared buffer pointer.
+func (s *statsCollector) offlineBufferStatus() core.OfflineBufferStatus {
+	m := s.eng.transportMgr
+	status := core.OfflineBufferStatus{
+		Requested: m.bufferRequested,
+		Required:  m.bufferRequired,
+		State:     core.OfflineBufferDisabled,
+	}
+	if m.offlineBuffer == nil {
+		if status.Requested {
+			status.State = core.OfflineBufferUnavailable
+		}
+		return status
+	}
+	counts := &m.offlineBuffer.metrics
+	counts.writeMu.Lock()
+	defer counts.writeMu.Unlock()
+	status.State = core.OfflineBufferActive
+	status.WriteErrors = counts.writeErrors
+	if counts.writeFailed {
+		status.State = core.OfflineBufferDegraded
+	}
+	return status
 }
 
 // OfflineBufferStats aggregates offline-buffer observability counters across

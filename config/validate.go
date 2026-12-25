@@ -72,6 +72,9 @@ func toSet(items []string) map[string]bool {
 
 // validateBuffer checks offline buffer configuration.
 func validateBuffer(cfg *core.Config) error {
+	if cfg.Global.Buffer.Required && !cfg.Global.Buffer.Enabled {
+		return fmt.Errorf("buffer.required requires buffer.enabled to be true")
+	}
 	if cfg.Global.Buffer.Enabled {
 		if cfg.Global.Buffer.Path == "" {
 			return fmt.Errorf("buffer.enabled is true but buffer.path is not set")

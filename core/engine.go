@@ -429,9 +429,10 @@ type APIConfig struct {
 // recovery. This prevents data loss when the northbound transport
 // (MQTT broker / HTTP endpoint) is temporarily unavailable.
 type BufferConfig struct {
-	Enabled bool   `yaml:"enabled"`
-	MaxSize int    `yaml:"max-size"` // max number of buffered batches; <=0 defaults to 10000
-	Path    string `yaml:"path"`     // directory path for buffer files
+	Enabled  bool   `yaml:"enabled"`
+	Required bool   `yaml:"required,omitempty"` // fail startup if the enabled buffer cannot be initialized
+	MaxSize  int    `yaml:"max-size"`           // max number of buffered batches; <=0 defaults to 10000
+	Path     string `yaml:"path"`               // directory path for buffer files
 }
 
 // EngineStatus represents the operational state of the engine.
@@ -443,9 +444,28 @@ const (
 	EngineStatusStopped   EngineStatus = "stopped"
 )
 
+// OfflineBufferState describes local persistence, not downstream connectivity.
+type OfflineBufferState string
+
+const (
+	OfflineBufferDisabled    OfflineBufferState = "disabled"
+	OfflineBufferActive      OfflineBufferState = "active"
+	OfflineBufferDegraded    OfflineBufferState = "degraded"    // most recent batch write failed
+	OfflineBufferUnavailable OfflineBufferState = "unavailable" // requested but not initialized
+)
+
+// OfflineBufferStatus reports the startup policy and the current buffer's write history.
+type OfflineBufferStatus struct {
+	Requested   bool               `json:"requested"`
+	Required    bool               `json:"required"`
+	State       OfflineBufferState `json:"state"`
+	WriteErrors uint64             `json:"write_errors"`
+}
+
 // EngineStats contains runtime statistics.
 type EngineStats struct {
 	Status         EngineStatus               `json:"status"`
+	OfflineBuffer  OfflineBufferStatus        `json:"offline_buffer"`
 	Uptime         time.Duration              `json:"uptime"`
 	Drivers        int                        `json:"drivers"`
 	Transports     int                        `json:"transports"`

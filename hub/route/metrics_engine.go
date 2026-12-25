@@ -9,6 +9,24 @@ import (
 	"github.com/CoreC-Dev/CoreC/core"
 )
 
+func writeOfflineBufferStatus(b *strings.Builder, status core.OfflineBufferStatus) {
+	if status.State == "" {
+		return
+	}
+	writePromHeader(b, "corec_offline_buffer_state", "gauge", "Current local persistence state of the offline buffer (1 for the current state, 0 otherwise)")
+	for _, state := range []core.OfflineBufferState{
+		core.OfflineBufferDisabled, core.OfflineBufferActive, core.OfflineBufferDegraded, core.OfflineBufferUnavailable,
+	} {
+		value := 0
+		if state == status.State {
+			value = 1
+		}
+		fmt.Fprintf(b, "corec_offline_buffer_state{state=%q} %d\n", state, value)
+	}
+	writePromHeader(b, "corec_offline_buffer_write_errors_total", "counter", "Failed batch writes and partial replay rewrites since offline buffer initialization")
+	fmt.Fprintf(b, "corec_offline_buffer_write_errors_total %d\n", status.WriteErrors)
+}
+
 // writeOfflineBufferMetrics emits offline-buffer depth and counters.
 // The engine optionally satisfies core.OfflineBufferStatsProvider; when it
 // does not (e.g. test mocks), no metrics are emitted.

@@ -28,14 +28,40 @@ type transportManager struct {
 	// Stop does not close its command/data channels).
 	transportCancels map[string]context.CancelFunc
 
-	// offlineBuffer persists failed publish batches to disk for replay
-	// after transport recovery. nil = disabled (no buffer config).
-	offlineBuffer *OfflineBuffer
+	// The startup policy and buffer pointer are guarded by eng.mu. A nil
+	// buffer is unavailable when requested, disabled otherwise.
+	offlineBuffer   *OfflineBuffer
+	bufferRequested bool
+	bufferRequired  bool
 
 	// eng is the owning engine: AddTransport/RemoveTransport reach the
 	// shared lock, lifecycle context, stats histograms, and shutdown
 	// timeout through it.
 	eng *CoreCEngine
+}
+
+func (m *transportManager) initOfflineBuffer(cfg core.BufferConfig) error {
+	if !cfg.Enabled {
+		if cfg.Required {
+			return fmt.Errorf("buffer.required requires buffer.enabled to be true")
+		}
+		return nil
+	}
+
+	ob, err := NewOfflineBuffer(cfg.Path, cfg.MaxSize)
+	if err != nil {
+		if cfg.Required {
+			return fmt.Errorf("required offline buffer failed to initialize: %w", err)
+		}
+		slog.Error("offline buffer unavailable, continuing without it", "error", err)
+		return nil
+	}
+	ob.onEvict = m.recordEviction
+	m.eng.mu.Lock()
+	m.offlineBuffer = ob
+	m.eng.mu.Unlock()
+	slog.Info("offline buffer enabled", "path", cfg.Path, "max-size", ob.maxEntries, "pending", ob.Len())
+	return nil
 }
 
 func (m *transportManager) AddTransport(config core.TransportConfig) error {

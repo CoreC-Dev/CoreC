@@ -69,6 +69,7 @@ func promMetrics(w http.ResponseWriter, r *http.Request) {
 
 	writeDriverEmittedMetrics(&b)
 
+	writeOfflineBufferStatus(&b, stats.OfflineBuffer)
 	writeOfflineBufferMetrics(&b)
 
 	writeFlushBatchesDropped(&b)

@@ -22,6 +22,12 @@ GET /stats
 ```json
 {
   "status": "running",
+  "offline_buffer": {
+    "requested": true,
+    "required": false,
+    "state": "active",
+    "write_errors": 0
+  },
   "uptime": 3600000000000,
   "drivers": 2,
   "transports": 1,
@@ -76,6 +82,7 @@ GET /stats
 | 字段 | 类型 | 说明 |
 |:---|:---|:---|
 | `status` | string | 引擎运行状态，见下表 |
+| `offline_buffer` | object | 离线缓冲的启动配置、实际状态及累计写入错误，见下文 |
 | `uptime` | int64 | 运行时长（纳秒，Go `time.Duration` 的 JSON 序列化形式） |
 | `drivers` | int | 已注册驱动数量 |
 | `transports` | int | 已注册传输数量 |
@@ -95,6 +102,17 @@ GET /stats
 | `running` | 正常运行中 |
 | `suspended` | 已挂起（采集暂停，API 仍可用） |
 | `stopped` | 已停止 |
+
+### 离线缓冲状态
+
+| 字段 | 类型 | 说明 |
+|:---|:---|:---|
+| `requested` | bool | 启动时是否配置 `global.buffer.enabled: true`，不代表初始化成功 |
+| `required` | bool | 启动时是否要求缓冲初始化成功（`global.buffer.required`，默认 `false`） |
+| `state` | string | `disabled` 未启用；`active` 已初始化且最近一次写入未失败；`degraded` 最近一次批次写入失败；`unavailable` 已启用但未能初始化 |
+| `write_errors` | uint64 | 当前缓冲实例累计写入失败次数，包括部分回放后重写未送达子集，不含初始化错误或下游发送失败；重新初始化后归零 |
+
+`running` 只表示引擎已启动。`unavailable` 和 `degraded` 均使 `/healthz/ready` 返回 `503`，不影响 `/healthz/live`。`unavailable` 需修复后重新启动；`degraded` 在下一次成功写入批次时恢复为 `active`，不会清零 `write_errors`。状态来自初始化和实际写入结果，查询不会试写磁盘。
 
 ### uptime 单位说明
 
@@ -246,6 +264,8 @@ curl http://localhost:9090/metrics \
 | `corec_databus_dropped_total{channel="main"\|"priority"}` | counter | 数据总线主/高优先级通道驱逐数 |
 | `corec_slow_subscriber_dropped_total` | counter | `/tags/stream` 慢订阅者丢弃数 |
 | `corec_bad_quality_dropped_total` | counter | `on-bad-quality: drop` 策略丢弃数 |
+| `corec_offline_buffer_state{state="…"}` | gauge | 与 `offline_buffer.state` 一致，四种状态各一条序列，当前状态为 `1`，其余为 `0` |
+| `corec_offline_buffer_write_errors_total` | counter | 与 `offline_buffer.write_errors` 一致，本次初始化以来的写入失败次数 |
 | `corec_offline_buffer_pending` | gauge | 离线缓冲中等待回放的批次数 |
 | `corec_offline_buffer_drained_total` | counter | 离线缓冲累计成功回放批次数 |
 | `corec_offline_buffer_pushed_total` | counter | 累计成功写入离线缓冲的批次数 |

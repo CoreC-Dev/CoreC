@@ -111,6 +111,7 @@ global:
   ## even without batch-size/flush-interval).
   # buffer:
     # enabled: true
+    # required: true               # refuse startup if local persistence cannot be initialized
     # path: /var/lib/corec/buffer  # buffer file directory (required when enabled=true)
     # max-size: 10000              # max buffered batches, evicts oldest when exceeded
 

@@ -62,7 +62,7 @@ Token 比较先将双方做 SHA-256 哈希再以恒定时间比较（`crypto/hma
 | `GET` | `/` | 服务信息，返回 `{"name": "corec", "version": "...", "status": "ok", "time": "...", "uptime": "..."}` |
 | `GET` | `/version` | 版本信息，返回 `{"version": "<构建版本>"}`（默认 `dev`，经 `-ldflags` 注入 `hub/route.Version`） |
 | `GET` | `/healthz/live` | 存活探针，返回 `{"status": "alive"}`（Kubernetes liveness） |
-| `GET` | `/healthz/ready` | 就绪探针，检查引擎状态与数据通路（Kubernetes readiness） |
+| `GET` | `/healthz/ready` | 就绪探针，检查引擎状态、启用的离线缓冲及数据通路（Kubernetes readiness） |
 
 ## CORS
 

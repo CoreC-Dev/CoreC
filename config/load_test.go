@@ -494,9 +494,23 @@ transports:
 		t.Fatalf("failed to write temp config: %v", err)
 	}
 
-	_, err := Load(path)
+	cfg, err := Load(path)
 	if err != nil {
 		t.Fatalf("expected valid buffer config to load without error, got: %v", err)
+	}
+	if cfg.Global.Buffer.Required {
+		t.Fatal("omitting buffer.required must allow startup without a buffer")
+	}
+}
+
+func TestBufferRequired(t *testing.T) {
+	cfg, err := Parse([]byte("global:\n  buffer:\n    enabled: true\n    required: true\n    path: ./offline\n"))
+	if err != nil || !cfg.Global.Buffer.Required {
+		t.Fatalf("expected strict buffer config, got %+v, err=%v", cfg, err)
+	}
+	_, err = Parse([]byte("global:\n  buffer:\n    required: true\n"))
+	if err == nil || !strings.Contains(err.Error(), "buffer.required") {
+		t.Fatalf("required buffer without enabled: got %v", err)
 	}
 }
 

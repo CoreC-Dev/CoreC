@@ -62,6 +62,8 @@ type notReadyHealthResponse struct {
 //
 // The engine is considered ready when ALL of the following hold:
 //   - Engine status is "running" (not stopped/suspended).
+//   - An enabled offline buffer has initialized and its latest write
+//     has not failed, regardless of the startup policy.
 //   - If any drivers are configured, at least one is connected. With zero
 //     configured drivers the check is vacuously satisfied.
 //   - If any transports are configured, at least one is connected. With
@@ -105,6 +107,13 @@ func healthzReady(w http.ResponseWriter, r *http.Request) {
 func readinessReason(stats core.EngineStats, drivers []core.DriverStatus, transports []core.TransportStatus) string {
 	if stats.Status != core.EngineStatusRunning {
 		return fmt.Sprintf("engine not running (status: %q)", stats.Status)
+	}
+
+	switch stats.OfflineBuffer.State {
+	case core.OfflineBufferUnavailable:
+		return "offline buffer unavailable"
+	case core.OfflineBufferDegraded:
+		return "offline buffer degraded"
 	}
 
 	if stats.Drivers > 0 && !anyConnectedDriver(drivers) {

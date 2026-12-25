@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -47,17 +48,27 @@ type OfflineBuffer struct {
 	replaying *uint64
 	onEvict   func(source string, points int)
 
-	// drainCount tracks the total number of batches successfully
-	// replayed by Drain. It is incremented atomically inside Drain on
-	// success so it can be read lock-free by DrainCount() for
-	// observability (Prometheus counter) without contending on mu.
-	drainCount atomic.Uint64
+	metrics offlineBufferMetrics
+}
 
-	// evictCount tracks the total number of batches evicted because the
-	// buffer was full (oldest dropped to make room for newer ones).
-	// Incremented inside evictIfNeeded on every successful eviction
-	// (logged there too) and read lock-free by EvictedCount().
+type offlineBufferMetrics struct {
+	drainCount atomic.Uint64
 	evictCount atomic.Uint64
+
+	// Stats holds the engine lock. It must not take the buffer's I/O lock:
+	// eviction calls back into the engine while holding that lock.
+	writeMu     sync.Mutex
+	writeErrors uint64
+	writeFailed bool
+}
+
+func (m *offlineBufferMetrics) recordWrite(err error) {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	m.writeFailed = err != nil
+	if m.writeFailed {
+		m.writeErrors++
+	}
 }
 
 // offlineEntry is the on-disk JSON representation of a buffered batch.
@@ -82,11 +93,18 @@ func NewOfflineBuffer(dir string, maxEntries int) (*OfflineBuffer, error) {
 		return nil, fmt.Errorf("offline buffer: cannot create dir %q: %w", dir, err)
 	}
 
+	seqs, err := scanSeqs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("offline buffer: cannot scan dir %q: %w", dir, err)
+	}
+	if err := probeBufferDir(dir); err != nil {
+		return nil, fmt.Errorf("offline buffer: cannot persist files in %q: %w", dir, err)
+	}
 	ob := &OfflineBuffer{
 		dir:        dir,
 		maxEntries: maxEntries,
+		seqs:       seqs,
 	}
-	ob.seqs = ob.scanSeqs()
 	if n := len(ob.seqs); n > 0 {
 		ob.nextSeq = ob.seqs[n-1] + 1
 	} else {
@@ -95,13 +113,31 @@ func NewOfflineBuffer(dir string, maxEntries int) (*OfflineBuffer, error) {
 	return ob, nil
 }
 
+// Probe the write path without consuming a sequence or touching pending batches.
+func probeBufferDir(dir string) error {
+	f, err := os.CreateTemp(dir, ".corec-buffer-*")
+	if err != nil {
+		return err
+	}
+	path := f.Name()
+	if _, err = f.Write([]byte{0}); err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err == nil {
+		if err = os.Rename(path, path+".ok"); err == nil {
+			path += ".ok"
+		}
+	}
+	return errors.Join(err, os.Remove(path))
+}
+
 // scanSeqs reads the directory once at startup and returns the sorted
 // sequence numbers already on disk, seeding both the in-memory index and
 // nextSeq.
-func (ob *OfflineBuffer) scanSeqs() []uint64 {
-	entries, err := os.ReadDir(ob.dir)
+func scanSeqs(dir string) ([]uint64, error) {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	seqs := make([]uint64, 0, len(entries))
 	for _, ent := range entries {
@@ -113,7 +149,7 @@ func (ob *OfflineBuffer) scanSeqs() []uint64 {
 		}
 	}
 	slices.Sort(seqs)
-	return seqs
+	return seqs, nil
 }
 
 // dropSeqLocked removes one sequence from the in-memory index. Caller
@@ -169,7 +205,8 @@ func (ob *OfflineBuffer) Push(points []core.DataPoint, source string) error {
 
 // Caller holds ob.mu. A partial replay replaces the same sequence, never
 // appending a second copy of the undelivered points.
-func (ob *OfflineBuffer) writeEntry(entry offlineEntry, inserting bool) error {
+func (ob *OfflineBuffer) writeEntry(entry offlineEntry, inserting bool) (err error) {
+	defer func() { ob.metrics.recordWrite(err) }()
 	data, err := json.Marshal(entry)
 	if err != nil {
 		return fmt.Errorf("offline buffer: marshal: %w", err)
@@ -251,14 +288,14 @@ func (ob *OfflineBuffer) evictIfNeeded() error {
 			continue
 		}
 		// The eviction dropped real data: count it and log.
-		ob.evictCount.Add(1)
+		ob.metrics.evictCount.Add(1)
 		if ob.onEvict != nil && len(evicted.Points) > 0 {
 			ob.onEvict(evicted.Source, len(evicted.Points))
 		}
 		slog.Warn("offline buffer full: evicted oldest batch",
 			"file", path,
 			"max_entries", ob.maxEntries,
-			"evicted_total", ob.evictCount.Load(),
+			"evicted_total", ob.metrics.evictCount.Load(),
 		)
 	}
 	return nil
@@ -292,7 +329,7 @@ func (ob *OfflineBuffer) Drain(source string, tryPublish func([]core.DataPoint) 
 	// taken (full drain, transport-down pause, or read error mid-loop).
 	defer func() {
 		if drained > 0 {
-			ob.drainCount.Add(uint64(drained))
+			ob.metrics.drainCount.Add(uint64(drained))
 		}
 		if foreignSkipped > 0 {
 			slog.Debug("offline buffer: left batches owned by other transports on disk",
@@ -417,7 +454,7 @@ func (ob *OfflineBuffer) PendingBytes() int64 {
 // counter, read atomically and lock-free, suitable for exposure as a
 // Prometheus counter (e.g. corec_offline_buffer_drained_total).
 func (ob *OfflineBuffer) DrainCount() uint64 {
-	return ob.drainCount.Load()
+	return ob.metrics.drainCount.Load()
 }
 
 // EvictedCount returns the total number of batches evicted from the
@@ -426,7 +463,7 @@ func (ob *OfflineBuffer) DrainCount() uint64 {
 // lock-free, suitable for observability exposure (e.g. a
 // corec_offline_buffer_evicted_total Prometheus counter).
 func (ob *OfflineBuffer) EvictedCount() uint64 {
-	return ob.evictCount.Load()
+	return ob.metrics.evictCount.Load()
 }
 
 // Close is a no-op for the file-based buffer; files remain on disk

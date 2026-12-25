@@ -121,15 +121,21 @@ corec_driver_last_read_seconds{driver="plc2"} 748.9
 
 ### 离线缓冲指标
 
-以下指标始终输出（未启用离线缓冲 `buffer.enabled` 时数值为 0），反映缓冲区的积压与重放状态：
+积压为零不代表缓冲可用。先看 `corec_offline_buffer_state`，再结合写入错误与积压指标判断。状态与 [`/stats` 的 `offline_buffer`](../api/stats#离线缓冲状态) 一致，不以传输连接情况推断。
 
 | 指标 | 类型 | 说明 |
 |:---|:---|:---|
+| `corec_offline_buffer_state{state="…"}` | gauge | 固定输出 `disabled`、`active`、`degraded`、`unavailable` 四条序列；当前状态为 `1`，其余为 `0` |
+| `corec_offline_buffer_write_errors_total` | counter | 本次缓冲实例累计失败的批次写入及部分回放重写次数；不含初始化或下游发送失败 |
 | `corec_offline_buffer_pending` | gauge | 当前等待重放的缓冲区批次数 |
 | `corec_offline_buffer_drained_total` | counter | 成功重放的批次总数 |
 | `corec_offline_buffer_pushed_total` | counter | 主备尝试后仍未确认并写入缓冲区的批次总数 |
 | `corec_offline_buffer_evicted_total` | counter | 缓冲区满时被逐出的最旧批次总数（新数据优先） |
 | `corec_offline_buffer_bytes` | gauge | 缓冲区占用的磁盘字节数——批次计数回答"积压多少批"，字节数回答"断网吃掉多少磁盘" |
+
+- `disabled`：未启用。`active`：初始化成功且最近一次写入未失败，即使下游中断、已有积压，也可能处于此状态。
+- `unavailable`：已启用但未能初始化。默认允许继续运行，检查日志、目录权限和可用空间，修复后重启。若[配置严格启动](../config/global#buffer)（`required: true`），初始化失败就无法启动，应同时监控进程启动结果或抓取目标是否存活。
+- `degraded`：最近一次本地批次写入失败，检查存储及日志。下一次实际写入成功后恢复为 `active`，错误计数不回退；仅修复目录、下游恢复连接或探针请求都不会重置状态。
 
 ### 批处理背压指标
 
@@ -260,6 +266,12 @@ rate(corec_driver_reconnect_total[5m]) > 0.1
 # 读取延迟 P99（跨驱动聚合；单驱动查询见"延迟直方图指标"节）
 histogram_quantile(0.99, sum by (le) (rate(corec_read_latency_seconds_bucket[5m])))
 
+# 已启用但初始化失败，或最近一次落盘失败（即使 pending 为 0 也告警）
+corec_offline_buffer_state{state=~"unavailable|degraded"} == 1
+
+# 捕捉最近 5 分钟内的写入错误，包括已恢复的短时故障
+increase(corec_offline_buffer_write_errors_total[5m]) > 0
+
 # 离线缓冲积压告警
 corec_offline_buffer_pending > 100
 
@@ -295,7 +307,7 @@ GET /healthz/live
 {"status":"alive"}
 ```
 
-存活探针仅检查进程是否在运行并能响应 HTTP 请求。它**不依赖**任何外部状态（驱动、传输、broker 连接），因为短暂的下游中断不应触发进程重启。
+存活探针仅检查进程是否在运行并能响应 HTTP 请求。它**不依赖**缓冲状态、驱动或传输连接。下游短暂中断或缓冲写入失败可能导致未就绪，不应触发进程重启；不要把 `/healthz/ready` 用作存活探针。
 
 ::: tip Kubernetes 配置
 ```yaml
@@ -317,8 +329,9 @@ GET /healthz/ready
 **就绪判定逻辑**（全部满足才返回 `200`）：
 
 1. 引擎状态为 `running`（非 `stopped` / `suspended`）
-2. 若配置了驱动，至少一个驱动处于 `connected` 状态（`ConnState = 2`）
-3. 若配置了传输，至少一个传输处于 `connected` 状态（`ConnState = 2`）
+2. 离线缓冲未启用（`disabled`）或可用（`active`），与是否要求严格启动无关
+3. 若配置了驱动，至少一个驱动处于 `connected` 状态（`ConnState = 2`）
+4. 若配置了传输，至少一个传输处于 `connected` 状态（`ConnState = 2`）
 
 未配置驱动或传输时，对应检查空真满足（vacuously satisfied）。
 
@@ -346,7 +359,7 @@ GET /healthz/ready
 }
 ```
 
-未就绪的 `reason` 取值为 `engine not running (status: ...)`、`no drivers connected` 或 `no transports connected`。
+未就绪的 `reason` 取值为 `engine not running (status: ...)`、`offline buffer unavailable`、`offline buffer degraded`、`no drivers connected` 或 `no transports connected`。缓冲故障原因不包含目录或系统错误详情，具体错误见日志。
 
 `components` 字段列出每个驱动和传输的连接状态，便于直接从探针响应定位故障组件，无需额外查询 `/stats`。
 
