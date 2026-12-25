@@ -1,85 +1,91 @@
 #!/usr/bin/env bash
-# Coverage gate — fails if overall or per-package coverage drops below
-# the configured thresholds. Integrated into `make gates`.
-#
-# Usage: bash scripts/check-coverage.sh
-# Exit: 0 if all thresholds met, 1 otherwise.
+# Run the non-short suite, then check overall and registered package coverage.
+set -euo pipefail
+export LC_ALL=C
 
-set -uo pipefail
+work=$(mktemp -d "${TMPDIR:-/tmp}/corec-coverage.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+profile="$work/cover.out"
 
 echo "── Coverage gate ──────────────────────────────────────────────"
-
-# Run coverage across all packages.
-COVERPROFILE="${COVERPROFILE:-cover.out}"
-GOFLAGS="${GOFLAGS:-}"
-go test $GOFLAGS -cover -coverprofile="$COVERPROFILE" -timeout 300s ./... 2>&1 | \
-  grep -E "^ok" > /tmp/corec-pkg-cov.txt
-
-# Helper: returns 0 if $1 < $2 (decimal comparison).
-below() { awk "BEGIN{exit !($1 < $2)}"; }
-
-# Overall threshold.
-OVERALL_MIN=75
-OVERALL=$(go tool cover -func="$COVERPROFILE" | tail -1 | awk '{print $NF}' | tr -d '%')
-echo "Overall coverage: ${OVERALL}% (min ${OVERALL_MIN}%)"
-if below "$OVERALL" "$OVERALL_MIN"; then
-  echo "❌ Overall coverage ${OVERALL}% < ${OVERALL_MIN}%"
-  exit 1
-fi
-
-# Per-package threshold lookup.
-threshold_for() {
-  case "$1" in
-    core)              echo 95 ;;
-    config)            echo 80 ;;
-    engine)            echo 75 ;;
-    engine/statistic)  echo 95 ;;
-    hub)               echo 90 ;;
-    hub/executor)      echo 75 ;;
-    hub/route)         echo 85 ;;
-    log)               echo 75 ;;
-    rule)              echo 80 ;;
-    common/metrics)    echo 90 ;;
-    common/observable) echo 90 ;;
-    common/trace)      echo 90 ;;
-    common/util)       echo 90 ;;
-    transport/parser)  echo 85 ;;
-    transport/mqtt)    echo 70 ;;
-    transport/httppush) echo 85 ;;
-    driver/modbus)     echo 70 ;;
-    driver/opcua)      echo 45 ;;
-    driver/s7)       echo 80 ;;
-    cmd/corec)         echo 85 ;;
-    # cmd/corec-mcp coverage floor 65%; raise it here when coverage is raised.
-    cmd/corec-mcp)     echo 65 ;;
-    *)                 echo "" ;;
-  esac
+go test -short=false -count=1 -cover -coverprofile="$profile" -timeout 300s ./... >"$work/test.log" 2>&1 || {
+  status=$?
+  cat "$work/test.log" >&2
+  exit "$status"
 }
-
-FAILED=0
-while IFS= read -r line; do
-  # Parse: "ok  \tpkg\ttime\tcoverage: N.N% of statements"
-  pkg=$(echo "$line" | awk '{print $2}')
-  pct=$(echo "$line" | grep -oE '[0-9]+\.[0-9]+%' | head -1 | tr -d '%')
-  [[ -z "$pct" ]] && continue  # no statements
-
-  suffix="${pkg#github.com/CoreC-Dev/CoreC/}"
-  [[ "$suffix" == "$pkg" ]] && suffix="root"
-
-  min=$(threshold_for "$suffix")
-  [[ -z "$min" ]] && continue  # no threshold defined for this package
-
-  if below "$pct" "$min"; then
-    echo "❌ ${suffix}: ${pct}% < ${min}%"
-    FAILED=1
-  else
-    echo "✅ ${suffix}: ${pct}% (min ${min}%)"
-  fi
-done < /tmp/corec-pkg-cov.txt
-
-if [[ "$FAILED" -eq 0 ]]; then
-  echo "✅ All coverage thresholds met"
-else
-  echo "❌ Some coverage thresholds not met"
+if [[ ! -f "$profile" || ! -s "$profile" ]]; then
+  echo "❌ Missing or empty coverage profile" >&2
   exit 1
 fi
+go tool cover -func="$profile" >"$work/functions"
+if [[ -n "${COVERPROFILE:-}" ]]; then
+  cp -- "$profile" "$COVERPROFILE"
+fi
+
+# A registered package needs both a test result and functions in the profile.
+# Test-only packages can legitimately report coverage: [no statements].
+statistic=0
+if [[ -d engine/statistic ]]; then statistic=1; fi
+awk -v statistic="$statistic" '
+  BEGIN {
+    prefix = "github.com/CoreC-Dev/CoreC/"
+    overall = 75
+    minimum["core"] = 95
+    minimum["config"] = 80
+    minimum["engine"] = 75
+    minimum["engine/statistic"] = 95
+    minimum["hub"] = 90
+    minimum["hub/executor"] = 75
+    minimum["hub/route"] = 85
+    minimum["log"] = 75
+    minimum["rule"] = 80
+    minimum["common/metrics"] = 90
+    minimum["common/observable"] = 90
+    minimum["common/trace"] = 90
+    minimum["common/util"] = 90
+    minimum["transport/parser"] = 85
+    minimum["transport/mqtt"] = 70
+    minimum["transport/httppush"] = 85
+    minimum["driver/modbus"] = 70
+    minimum["driver/opcua"] = 45
+    minimum["driver/s7"] = 80
+    minimum["cmd/corec"] = 85
+    minimum["cmd/corec-mcp"] = 65
+  }
+  function fail(msg) { print "❌ " msg; failed = 1 }
+  function check(name, pct, min) {
+    if (pct !~ /^[0-9]+([.][0-9]+)?%$/ || pct + 0 > 100)
+      fail(name ": missing or invalid coverage: " pct)
+    else if (pct + 0 < min)
+      fail(name ": " pct " < " min "%")
+    else
+      print "✅ " name ": " pct " (min " min "%)"
+  }
+  FILENAME == ARGV[1] {
+    if ($1 == "total:") {
+      totals++
+      if (NF == 3 && $2 == "(statements)") total = $3
+    } else if (index($1, prefix) == 1) {
+      pkg = substr($1, length(prefix) + 1)
+      sub(/\/[^/]+$/, "", pkg)
+      profiled[pkg] = 1
+    }
+    next
+  }
+  $1 == "ok" && index($2, prefix) == 1 {
+    pkg = substr($2, length(prefix) + 1)
+    if (!(pkg in minimum)) next
+    if (pkg in results) fail(pkg ": duplicate test result")
+    results[pkg] = ($4 == "coverage:" && $6 == "of" && $7 == "statements") ? $5 : ""
+  }
+  END {
+    check("Overall coverage", totals == 1 ? total : "", overall)
+    for (pkg in minimum) {
+      if (pkg == "engine/statistic" && !statistic && !(pkg in profiled) && !(pkg in results)) continue
+      if (!(pkg in profiled)) fail(pkg ": missing from coverage profile")
+      else check(pkg, results[pkg], minimum[pkg])
+    }
+    if (failed) exit 1
+  }
+' "$work/functions" "$work/test.log"
+echo "✅ All coverage thresholds met"

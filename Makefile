@@ -1,7 +1,9 @@
 # CoreC Makefile — one-command gate reproduction
 #
 # Usage:
-#   make gates       — run all gates (lint + vet + fix-check + test + arch + taste + docs + cover)
+#   make pre-commit  — run the fast gates (including tools parity)
+#   make gates       — add short race tests, coverage and gate regressions
+#   make test-gates  — exercise failure paths in temporary repositories
 #   make build       — build the binary
 #   make test        — run short tests with race detector
 #   make lint        — run golangci-lint (auto-installs the pinned version)
@@ -13,12 +15,13 @@
 #   make cover       — generate coverage report
 #   make install-hooks — install git pre-commit hook
 
-.PHONY: all gates build test test-all lint fix fix-check vet arch taste docs cover cover-gate install-hooks clean
+.PHONY: all gates pre-commit test-gates build test test-all lint fix fix-check vet arch taste docs parity cover cover-gate install-hooks clean
+.NOTPARALLEL: pre-commit gates
 
 # The lint tool version is pinned here (single source of truth);
 # `make lint` self-installs it.
 GOLANGCI_VERSION ?= v2.15.0
-GOLANGCI := $(shell go env GOPATH)/bin/golangci-lint
+GOLANGCI ?= $(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)/golangci-lint
 GOFLAGS  ?= -race
 
 all: gates
@@ -33,12 +36,21 @@ test-all:
 	go test $(GOFLAGS) -timeout 300s ./...
 
 lint:
-	@test -x "$(GOLANGCI)" 2>/dev/null || { \
-		echo ">> installing golangci-lint $(GOLANGCI_VERSION) (pinned; single source of truth)"; \
+	@set -e; \
+	bin="$(GOLANGCI)"; \
+	if [ ! -x "$$bin" ]; then \
+		echo ">> installing golangci-lint $(GOLANGCI_VERSION)"; \
 		go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION); \
-	}
-	@$(GOLANGCI) version | head -1
-	$(GOLANGCI) run --timeout 5m
+	fi; \
+	version=$$("$$bin" version --short) || { \
+		echo "Cannot verify $$bin version (expected $(GOLANGCI_VERSION))" >&2; exit 1; \
+	}; \
+	if [ "v$${version#v}" != "$(GOLANGCI_VERSION)" ]; then \
+		echo "$$bin: expected $(GOLANGCI_VERSION), got '$$version'" >&2; \
+		echo "Run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION)" >&2; exit 1; \
+	fi; \
+	echo "golangci-lint $(GOLANGCI_VERSION)"; \
+	exec "$$bin" run --timeout 5m
 
 vet:
 	go vet ./...
@@ -71,7 +83,8 @@ docs:
 
 # Coverage report
 cover:
-	go test -cover -coverprofile=cover.out ./... && go tool cover -func=cover.out | tail -1
+	go test -cover -coverprofile="$${COVERPROFILE:-cover.out}" ./...
+	@bash -o pipefail -c 'go tool cover -func="$${COVERPROFILE:-cover.out}" | tail -1'
 
 # Coverage gate — per-package + overall thresholds
 cover-gate:
@@ -82,23 +95,18 @@ cover-gate:
 parity:
 	@node scripts/check-tools-parity.mjs --skip-if-missing
 
-# All gates in one command — the canonical "is this commit safe?" check
-gates: vet lint fix-check arch taste docs parity test cover-gate
-	@echo ""
+# Fast gates shared by the Git hook and the full local check.
+pre-commit: vet lint fix-check arch taste docs parity
+	@echo "✅ pre-commit gates passed"
+
+test-gates:
+	@bash scripts/test-gates.sh
+
+gates: pre-commit test cover-gate test-gates
 	@echo "✅ All gates passed"
 
-# Install git pre-commit hook — fast subset: vet + pinned lint + fix-check
-# + archtest + tastetest + doc lint. Race tests and coverage run at push/CI time.
 install-hooks:
-	@echo "#!/usr/bin/env bash" > .git/hooks/pre-commit
-	@echo "set -e" >> .git/hooks/pre-commit
-	@echo 'cd "$$(git rev-parse --show-toplevel)"' >> .git/hooks/pre-commit
-	@echo "echo '--- pre-commit: fast gates (full gates run in CI) ---'" >> .git/hooks/pre-commit
-	@echo "go vet ./... && make lint && make fix-check && go test ./archtest/ && go test ./tastetest/ && bash scripts/check-docs.sh" >> .git/hooks/pre-commit
-	@echo 'echo "✅ pre-commit gates passed"' >> .git/hooks/pre-commit
-	@chmod +x .git/hooks/pre-commit
-	@echo "✅ Pre-commit hook installed (.git/hooks/pre-commit)"
-	@echo "   Runs: vet + lint(pinned v) + fix-check + arch + taste + docs — seconds, not minutes."
+	@bash scripts/install-hooks.sh
 
 clean:
 	rm -f corec cover.out

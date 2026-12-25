@@ -4,6 +4,13 @@
 > G1–G8、G11–G12 可通过 `make gates` 一条命令本地复现；G9（版本一致性）与 G10（交叉编译矩阵）在 CI 中触发（见 `docs/CI.md`）。
 > 注：G11 在命令行上带 `--skip-if-missing`；CI 会 clone Dashboard 并设 `COREC_DASHBOARD_DIR` 强制比对，仅当同级 `CoreC-Dashboard` 检出不存在且未显式指定目录时**跳过并打印 ⏭️**，而不是静默通过；指定了却读不到文件，一律 exit 2 失败。
 
+## 本地入口
+
+- `make pre-commit` 依次运行 `vet`、`lint`、`fix-check`、`arch`、`taste`、`docs`、`parity`。任一失败即停止；无需安装钩子即可手动执行。
+- `make install-hooks` 在 Git 实际使用的 hooks 目录安装 `pre-commit`，只执行 `exec make pre-commit`。支持 `core.hooksPath` 和 linked worktree；默认 hooks 目录由各 worktree 共享。可用 `git rev-parse --git-path hooks/pre-commit` 查看路径。相同的可执行钩子可重复安装；遇到其他钩子或符号链接会拒绝覆盖，请在原钩子中手动调用 `make pre-commit` 并传递失败状态。
+- `make gates` 先运行 `pre-commit`，再运行 `test`、`cover-gate`、`test-gates`。全部成功才报告通过。
+- `make test-gates` 可由 CI 单独调用。它在临时 Git 仓库和 Go 模块中验证逐项阻断、钩子安装、linter 版本不符、长测失败和覆盖率报告异常，不会在当前仓库安装钩子。
+
 ## 门禁总览
 
 | # | 检查名 | 不变量 | 触发时机 | 本地命令 |
@@ -35,7 +42,7 @@
   - `gocyclo`：函数圈复杂度 >20，拆分为更小函数（cmd/corec 因 wiring 特性被豁免）
   - `revive`：风格规则（exported 命名已关闭，见 `.golangci.yml` exclusions）
   - `staticcheck`：静态分析（SA/SU/ST 类问题）
-- **钉版**：`GOLANGCI_VERSION ?= v2.15.0` 定义于 Makefile（唯一版本源），`make lint` 缺失时自装该版本，与 CI 完全一致
+- **钉版**：`make lint` 使用 Makefile 的 `GOLANGCI_VERSION`。缺少可执行文件时自动安装；运行前用 `version --short` 精确核对版本。查询失败或版本不符都会阻断，不自动替换已有可执行文件。按报错提示安装固定版本后重试。
 - **豁免**：`//nolint:linter名 // 原因` — 须附原因，见下方豁免机制
 
 ### G3: 架构结构测试
@@ -67,14 +74,14 @@
 - **豁免**：`t.Skip()` 须附原因
 
 ### G8: 覆盖率门禁
-- **失败含义**：整体覆盖率低于 75%，或任一登记包低于其按包下限（`scripts/check-coverage.sh`：core 95 / hub 90 / hub/route 85 / config 80 / rule 80 / engine 75 / **cmd/corec 85 / cmd/corec-mcp 65** …——完整表以脚本的 `threshold_for` 为准，这里只是摘录）
-- **修复指引**：`go test -cover -coverprofile=cover.out ./... && go tool cover -func=cover.out` 找出低覆盖包，补充测试
-- **本地命令**：`make cover-gate`（判定，与 CI 同一脚本）；`make cover` 仅生成报告不做判定
+- **失败含义**：全量测试（不带 `-short`）失败、报告缺失或无法解析、整体或按包覆盖率低于 `scripts/check-coverage.sh` 中的下限。登记包必须在测试结果中有有效百分比，且在报告中有函数记录；`engine/statistic` 的下限仅在该包存在时适用。无可执行语句的测试包可正常报告 `[no statements]`。
+- **修复指引**：测试失败时先查看原始测试日志。报告异常时检查工具输出、包路径和阈值表。覆盖率不足时用 `go tool cover -func=<报告路径>` 定位并补充测试。
+- **本地命令**：`make cover-gate` 每次在独立临时目录里生成并校验报告；可设 `COVERPROFILE` 留存报告，例如 `report=$(mktemp); COVERPROFILE="$report" make cover-gate`。`make cover` 只生成报告，不判定阈值，默认写入 `cover.out`。
 - **豁免**：无
 
 ### G9: 版本一致性
 - **失败含义**：git tag 不符合 semver，或以 tag ldflags 构建出的二进制 `-version` 输出与 tag 不符
-- **触发**：tag push 时的 `release.yml` version-check job——真实行为断言：以 tag ldflags 注入两处版本声明点构建后，`./corec -version` 必须等于 tag（tag 前缀 v 由脚本剥去）
+- **触发**：`release.yml` 的 `verify` 任务从实际 Linux amd64 发布包取出二进制，校验 `-version` 和启动后的 `/version` 均与去掉 `v` 的标签一致。
 - **修复指引**：确保 tag 格式为 `vX.Y.Z`；检查 `cmd/corec/main.go` 的 `version` 变量与 `hub/route/server.go` 的 `Version` 注入点未被重命名
 - **豁免**：无
 
@@ -119,6 +126,6 @@ func TestSomething(t *testing.T) {
 
 ## G12: 代码现代化（go fix 不动点）
 - **失败含义**：`go fix -diff ./...` 仍有可应用的修复——代码落后于当前 Go 工具链的现代化写法（如 `maps.Copy`、`slices.Sort`、`strings.Cut`、`min/max`、`wg.Go`、`for range n`、`t.Context()` 等）
-- **触发**：`ci.yml` test job、`release.yml` test job、`make gates`、pre-commit hook；另有 `modernize.yml` 每周定期应用新的可修复项并开 PR（见 `docs/CI.md`）
+- **触发**：`ci.yml` 的 test 任务（包括 `release.yml` 的复用调用）、`make gates`、pre-commit hook；`modernize.yml` 定期应用可修复项并上传补丁，可选创建 PR（见 `docs/CI.md`）。
 - **修复指引**：运行 `make fix`（把 `go fix ./...` 应用到不动点并 gofmt——单轮产物可能触发下一轮修复），审查 diff 后随代码一并提交；若 fix 产物触发更严格的 lint 规则（gocritic/staticcheck），按 lint 指引调整写法但保留现代化语义
 - **豁免**：无（行为变更类修复由工具自行拒绝，如 omitzero 替代 omitempty）
