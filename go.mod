@@ -3,7 +3,7 @@ module github.com/CoreC-Dev/CoreC
 go 1.27.4
 
 require (
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/eclipse/paho.mqtt.golang v1.5.1
 	github.com/expr-lang/expr v1.18.0
 	github.com/go-chi/chi/v5 v5.5.0
