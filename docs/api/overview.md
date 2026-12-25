@@ -146,7 +146,8 @@ API 内置 CORS 中间件，用于支持浏览器端仪表盘跨域访问。行�
 | `DELETE` | `/transports/{name}` | 是 | 删除单个传输——被规则引用时返回 400 并说明原因；同上走完整安全链 |
 | `POST` | `/ingest/preview` | 是 | [离线解析入站样本](data.md#ingest-preview)，不连接、不发布、不进入引擎管道 |
 | `GET` | `/tags/catalog` | 是 | 已配置点位清单（地址/类型/变换/写保护），分页；不含点位值与配置凭据 |
-| `GET` | `/tags` | 是 | 获取所有驱动最新标签值 |
+| `GET` | `/tags` | 是 | 按标签名聚合最新值，同名时保留一个 |
+| `GET` | `/tags/snapshot` | 是 | [按驱动、设备、标签读取缓存快照](./data#point-snapshot)，可限定驱动范围 |
 | `POST` | `/write` | 是 | 向设备写入标签值 |
 | `POST` | `/write/batch` | 是 | 批量写入（顺序执行、逐条结果，上限 128 条） |
 | `GET` | `/write/failed` | 是 | 查询死信队列中失败的写入指令 |

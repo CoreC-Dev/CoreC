@@ -44,11 +44,16 @@ func TestCacheGetAllMultipleDriversSharedTag(t *testing.T) {
 	if len(all) != 1 {
 		t.Fatalf("expected 1 entry (shared tag), got %d", len(all))
 	}
-	// Sorted driver names make the winner deterministic: drv2 is visited
-	// last and overwrites drv1.
+	// This pair visits drv2's shard last. The result is not arrival order.
 	dp := all["temp"]
 	if dp.Value != 20.0 || dp.Driver != "drv2" {
-		t.Errorf("temp = %v from %q, want 20.0 from drv2 (deterministic last in sorted order)", dp.Value, dp.Driver)
+		t.Errorf("temp = %v from %q, want 20.0 from drv2", dp.Value, dp.Driver)
+	}
+	for _, driver := range []string{"plc-a", "plc-b", "plc-a"} {
+		c.Update(core.DataPoint{Driver: driver, Tag: "shared"})
+		if p := c.GetAll()["shared"]; p.Driver != "plc-a" {
+			t.Fatalf("legacy projection must follow shard order; got %q", p.Driver)
+		}
 	}
 }
 

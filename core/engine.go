@@ -86,6 +86,13 @@ type DataAccessor interface {
 	LatestValues(driver string) map[string]DataPoint
 }
 
+// PointSnapshotProvider supplies the latest cached point per (driver, device, tag).
+// The returned slice belongs to the caller. An empty driver covers the whole
+// cache; a nonempty driver covers just that driver. This role is optional.
+type PointSnapshotProvider interface {
+	LatestPoints(driver string) []DataPoint
+}
+
 // WriteAuditor exposes the bounded write audit history (successes and
 // failures alike, newest first), backing GET /write/history. Optional
 // role, type-asserted by the route layer; not part of Engine.

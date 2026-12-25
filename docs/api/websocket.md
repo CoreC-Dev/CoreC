@@ -73,7 +73,7 @@ GET /tags/stream?driver={name}
 
 ### 消息格式
 
-每条消息为一个 `DataPoint` 对象（JSON 文本帧）：
+每条消息为一个 `DataPoint` 对象（JSON 文本帧）。用 `(driver, device, tag)` 区分同名点。订阅本身不是完整快照，初始化与重连时可用 [`GET /tags/snapshot`](./data#point-snapshot) 对账。
 
 ```json
 {

@@ -11,7 +11,7 @@ description: CoreC 数据 API，包含标签值、点表目录、离线入站解
 
 ## 获取所有标签最新值
 
-获取所有驱动下全部标签的最新采集值。数据来自核心 `LatestCache`，以标签名为键聚合所有驱动；当多个驱动存在同名标签时，后遍历到的驱动覆盖先者（`DataPoint` 自身携带 `driver` 字段，来源不会丢失）。
+读取 `LatestCache` 按标签名聚合的视图。重名时只返回一个值：同驱动保留最后更新的设备，跨驱动由分片遍历、分片内驱动名排序决定覆盖顺序，不能据此推断最后写入者。保留同名点位或与实时流对账时使用 [`GET /tags/snapshot`](#point-snapshot)。
 
 ### 请求
 
@@ -36,7 +36,7 @@ GET /tags?tag={substr}
 
 `200 OK`
 
-返回以标签名为键、`DataPoint` 为值的映射，包含所有驱动的数据（以下示例展示单个 `DataPoint` 的序列化结构）：
+返回以标签名为键、`DataPoint` 为值的映射：
 
 ```json
 {
@@ -74,7 +74,7 @@ GET /tags?tag={substr}
 | 字段 | 类型 | 说明 |
 |:---|:---|:---|
 | `driver` | string | 采集该值的驱动名称 |
-| `device` | string | 设备标识。当前配置无 Device 来源（`DriverConfig`/`TagConfig` 均无 Device 字段），始终为空字符串 `""` |
+| `device` | string | 设备标识。普通采集驱动未提供子设备时为 `""`，与其他设备分开计入点位身份 |
 | `group` | string | 采集分组名称 |
 | `tag` | string | 标签名称 |
 | `value` | any | 标签值 |
@@ -92,6 +92,31 @@ curl http://localhost:9090/tags \
 ```
 
 ---
+
+## 按身份读取最新值 — `GET /tags/snapshot` {#point-snapshot}
+
+```http
+GET /tags/snapshot
+GET /tags/snapshot?driver=plc-a
+```
+
+成功响应为 `200 OK`，带 `Cache-Control: no-store`。`points` 按 `(driver, device, tag)` 排序，每个身份最多一条，字段与上面的 `DataPoint` 相同。
+
+```json
+{
+  "scope": { "driver": "" },
+  "complete": true,
+  "points": [
+    { "driver": "plc-a", "device": "", "group": "", "tag": "temp", "value": 21, "type": "int16", "quality": 0, "timestamp": "2026-01-01T00:00:00Z" },
+    { "driver": "plc-b", "device": "", "group": "", "tag": "temp", "value": 35, "type": "int16", "quality": 0, "timestamp": "2026-01-01T00:00:00Z" }
+  ]
+}
+```
+
+- `scope.driver` 为空字符串表示全缓存；指定驱动时回显其名称。没有缓存值时返回 `points: []`，包括不存在的驱动。
+- `complete: true` 表示已遍历该范围的缓存，不表示所有已配置的点都已采集，也不是跨驱动的原子时间截面。不会触发设备读取。
+- 对账使用与 `/tags/stream` 相同的三元组。只有完整且范围与请求一致的响应才能移除范围内缺失的点。请求期间收到的实时更新应保留到下一次对账。
+- 只接受无参数或一个非空 `driver`。重复、为空或含其他筛选参数返回 `400`。引擎未实现可选 `core.PointSnapshotProvider` 时返回 `501`。旧服务可能返回 `404`；按名称聚合的 `/tags` 只能补充已知值，不能证明其他身份已被删除。
 
 ## 点表目录 — `GET /tags/catalog`
 

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"hash/fnv"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -27,10 +28,13 @@ type cacheShard struct {
 // atomic snapshot so that GetByDriver avoids a full map copy
 // when the data hasn't changed since the last snapshot.
 type driverCache struct {
-	mu       sync.RWMutex
-	values   map[string]core.DataPoint
-	snapshot atomic.Pointer[map[string]core.DataPoint]
-	dirty    atomic.Bool
+	mu     sync.RWMutex
+	values map[string]core.DataPoint
+	// values holds the last update per tag for name-only reads. Keep the
+	// other devices only for tags that actually have multiple identities.
+	otherDevices map[string]map[string]core.DataPoint
+	snapshot     atomic.Pointer[map[string]core.DataPoint]
+	dirty        atomic.Bool
 }
 
 func NewLatestCache() *LatestCache {
@@ -66,6 +70,18 @@ func (c *LatestCache) Update(point core.DataPoint) {
 	}
 
 	dc.mu.Lock()
+	if prev, exists := dc.values[point.Tag]; exists && prev.Device != point.Device {
+		if dc.otherDevices == nil {
+			dc.otherDevices = make(map[string]map[string]core.DataPoint)
+		}
+		devices := dc.otherDevices[point.Tag]
+		if devices == nil {
+			devices = make(map[string]core.DataPoint)
+			dc.otherDevices[point.Tag] = devices
+		}
+		devices[prev.Device] = prev
+		delete(devices, point.Device)
+	}
 	dc.values[point.Tag] = point
 	// Set dirty under the same lock that publishes the value: a reader
 	// between Unlock and Store would see the new value but a false dirty
@@ -128,10 +144,47 @@ func (c *LatestCache) GetByDriver(driver string) map[string]core.DataPoint {
 	return snap
 }
 
-// GetAll retrieves the latest values for every driver, keyed by tag name.
-// When two drivers share a tag name, the last driver in sorted-name order
-// wins (the DataPoint value carries its own Driver field, so the source is
-// not lost). Sorting makes the winner deterministic across calls.
+// latestPoints copies each driver under its own read lock. The result is
+// complete for the scanned scope, not an atomic cut across drivers.
+func (c *LatestCache) latestPoints(driver string) []core.DataPoint {
+	points := make([]core.DataPoint, 0)
+	if driver != "" {
+		shard := &c.shards[cacheShardIdx(driver)]
+		shard.mu.RLock()
+		if dc := shard.drivers[driver]; dc != nil {
+			points = dc.appendPoints(points)
+		}
+		shard.mu.RUnlock()
+		return points
+	}
+	for i := range c.shards {
+		shard := &c.shards[i]
+		shard.mu.RLock()
+		for _, dc := range shard.drivers {
+			points = dc.appendPoints(points)
+		}
+		shard.mu.RUnlock()
+	}
+	return points
+}
+
+func (dc *driverCache) appendPoints(dst []core.DataPoint) []core.DataPoint {
+	dc.mu.RLock()
+	defer dc.mu.RUnlock()
+	dst = slices.Grow(dst, len(dc.values))
+	for tag := range dc.values {
+		dst = append(dst, dc.values[tag])
+	}
+	for _, devices := range dc.otherDevices {
+		for name := range devices {
+			dst = append(dst, devices[name])
+		}
+	}
+	return dst
+}
+
+// GetAll projects cached values onto tag names. Collisions are resolved by
+// shard traversal order, then by sorted driver name within each shard.
 func (c *LatestCache) GetAll() map[string]core.DataPoint {
 	all := make(map[string]core.DataPoint)
 	for i := range c.shards {
@@ -176,8 +229,7 @@ func (c *LatestCache) DeleteDriver(driver string) {
 	shard.mu.Unlock()
 }
 
-// DeleteTag evicts one cached value. Called by the tags-file reload
-// path for tags that disappeared from the file.
+// DeleteTag evicts all device identities of a tag removed by tags-file reload.
 func (c *LatestCache) DeleteTag(driver, tag string) {
 	idx := cacheShardIdx(driver)
 	shard := &c.shards[idx]
@@ -191,10 +243,9 @@ func (c *LatestCache) DeleteTag(driver, tag string) {
 
 	dc.mu.Lock()
 	delete(dc.values, tag)
-	dc.mu.Unlock()
-	// Force the snapshot rebuild on the next GetByDriver so the
-	// eviction is visible to the snapshot fast path too.
+	delete(dc.otherDevices, tag)
 	dc.dirty.Store(true)
+	dc.mu.Unlock()
 }
 
 func (c *LatestCache) Clear() {

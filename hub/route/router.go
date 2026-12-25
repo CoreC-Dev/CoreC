@@ -94,6 +94,7 @@ func router(ctx context.Context, secret string, allowedOrigins []string, rateLim
 		r.Post("/ingest/preview", previewIngest)
 
 		r.Get("/tags", getAllTags)
+		r.Get("/tags/snapshot", getTagSnapshot)
 		// Configured point inventory (no values, no settings), paginated.
 		r.Get("/tags/catalog", getTagsCatalog)
 		r.Post("/write", writeTag)
