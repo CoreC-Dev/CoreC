@@ -22,15 +22,10 @@ type processingCore struct {
 
 	alertHandlers []func(point core.DataPoint, rule core.Rule)
 
-	// alerts is the first-class alert registry. It is re-created by every
-	// engine Start alongside the other pipeline state; nil-safe guards
-	// keep direct processPoint calls (tests) working on unstarted engines.
+	// The registry pointer stays stable across runs and public readers.
 	alerts *alertManager
 
-	// alertActiveWindow is the alert lifetime after its last fire,
-	// parsed from global.engine.alert-active-window (default
-	// core.DefaultAlertActiveWindow) and consumed when Start builds the
-	// registry.
+	// alertActiveWindow is the alert lifetime after its last fire.
 	alertActiveWindow time.Duration
 
 	// badQualityPolicy controls how DataPoints with QualityBad are

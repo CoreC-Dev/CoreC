@@ -46,6 +46,7 @@ func (o *Observable[T]) start() {
 	for sub := range o.subs {
 		close(sub)
 	}
+	o.subs = nil
 }
 
 // Dropped returns the total number of messages dropped due to slow subscribers.
@@ -70,6 +71,12 @@ func (o *Observable[T]) SubscribeWithBuffer(size int) (events <-chan T, unsub fu
 	ch := make(chan T, size)
 
 	o.mu.Lock()
+	if o.subs == nil {
+		// The source has drained; no fan-out goroutine remains.
+		close(ch)
+		o.mu.Unlock()
+		return ch, func() {}
+	}
 	o.subs[ch] = struct{}{}
 	o.mu.Unlock()
 

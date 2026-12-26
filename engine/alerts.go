@@ -21,10 +21,7 @@ const (
 	alertRegistryCap = 1000
 	alertHistoryCap  = 500
 
-	// alertEventBufferSize bounds the source channel feeding the alert
-	// event fan-out. Fire happens on the processing hot path, so an
-	// event publish must never block: when the buffer is full the event
-	// is dropped and counted by the Observable's drop counter.
+	// Publishing on the processing path drops events when this buffer is full.
 	alertEventBufferSize = 256
 )
 
@@ -54,16 +51,11 @@ type alertManager struct {
 	// override it (global.engine.alert-active-window).
 	activeWindow time.Duration
 
-	// events fans out lifecycle transitions to WS subscribers. The
-	// source channel is buffered; Record never blocks on it.
+	// The first subscriber opens the stream. mu serializes publication,
+	// subscription and close, including acknowledgements during shutdown.
 	eventCh  chan core.AlertEvent
 	eventBus *observable.Observable[core.AlertEvent]
-
-	// closed marks the event channel closed at shutdown so a late
-	// record drops its event instead of panicking (mirrors DataBus.Push
-	// semantics; after the engine joins its workers no record can
-	// happen, this is defense-in-depth).
-	closed atomic.Bool
+	closed   atomic.Bool
 
 	// wg tracks the sweep goroutine; cancel stops it.
 	wg     sync.WaitGroup
@@ -74,14 +66,11 @@ func newAlertManager(activeWindow time.Duration) *alertManager {
 	if activeWindow <= 0 {
 		activeWindow = core.DefaultAlertActiveWindow
 	}
-	am := &alertManager{
+	return &alertManager{
 		active:       make(map[string]*core.Alert),
 		firedByRule:  make(map[string]uint64),
 		activeWindow: activeWindow,
-		eventCh:      make(chan core.AlertEvent, alertEventBufferSize),
 	}
-	am.eventBus = observable.NewObservable[core.AlertEvent](am.eventCh)
-	return am
 }
 
 // alertKey builds the stable identity from a fired point + rule.
@@ -89,13 +78,21 @@ func alertKey(rule core.Rule, driver, tag string) string {
 	return rule.Name() + "|" + driver + "|" + tag
 }
 
-// start launches the sweep goroutine that clears alerts after a full
-// active window of silence (emitting cleared events) and caps the
-// registry size. Sweep cadence is window/4 (at least every 30s), so an
-// expired alert leaves the active set within ~window/4 of its expiry.
-func (am *alertManager) start(ctx context.Context) {
-	sweepEvery := max(am.activeWindow/4, 30*time.Second)
-	sweepEvery = minDuration(sweepEvery, am.activeWindow)
+// start preserves subscriptions made before the first Start. After Stop,
+// a new run starts with empty state and its own stream.
+func (am *alertManager) start(ctx context.Context, activeWindow time.Duration) {
+	am.mu.Lock()
+	if am.closed.Load() {
+		clear(am.active)
+		clear(am.firedByRule)
+		am.history = nil
+		am.closed.Store(false)
+	}
+	am.activeWindow = activeWindow
+	am.mu.Unlock()
+
+	sweepEvery := max(activeWindow/4, 30*time.Second)
+	sweepEvery = minDuration(sweepEvery, activeWindow)
 	ctx, am.cancel = context.WithCancel(ctx)
 	am.wg.Go(func() {
 		ticker := time.NewTicker(sweepEvery)
@@ -121,10 +118,13 @@ func (am *alertManager) stop() {
 		am.cancel()
 	}
 	am.wg.Wait()
-	// Idempotent close: a second stop (e.g. the double-Stop path) is
-	// a no-op instead of panicking on close of a closed channel.
-	if am.closed.CompareAndSwap(false, true) {
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	am.closed.Store(true)
+	if am.eventCh != nil {
 		close(am.eventCh)
+		am.eventCh = nil
+		am.eventBus = nil
 	}
 }
 
@@ -175,7 +175,6 @@ func (am *alertManager) record(rule core.Rule, point core.DataPoint) {
 	if ev != nil {
 		am.appendHistoryLocked(*ev)
 	}
-	var cleared []core.AlertEvent
 	if len(am.active) > alertRegistryCap {
 		keys := make([]string, 0, len(am.active))
 		for key := range am.active {
@@ -189,46 +188,18 @@ func (am *alertManager) record(rule core.Rule, point core.DataPoint) {
 			delete(am.active, key)
 			cev := core.AlertEvent{Type: core.AlertCleared, Alert: *a, At: now}
 			am.appendHistoryLocked(cev)
-			cleared = append(cleared, cev)
 		}
 	}
 	am.mu.Unlock()
-
-	// Publish the new alert before the evictions it caused.
-	if ev != nil {
-		am.publish(*ev)
-	}
-	for i := range cleared {
-		am.publish(cleared[i])
-	}
 }
 
-// appendHistoryLocked appends an event to the bounded history ring.
-// Caller holds am.mu.
+// appendHistoryLocked publishes in history order. Caller holds am.mu.
 func (am *alertManager) appendHistoryLocked(ev core.AlertEvent) {
 	am.history = append(am.history, ev)
 	if len(am.history) > alertHistoryCap {
 		am.history = am.history[len(am.history)-alertHistoryCap:]
 	}
-}
-
-// publish fans an event out to stream subscribers without ever
-// blocking the caller: a full source buffer drops the event (the
-// Observable's drop counter makes the loss visible). A closed channel
-// (shutdown) drops the event too — the recover mirrors DataBus.Push's
-// closed-race guard.
-func (am *alertManager) publish(ev core.AlertEvent) {
-	if am.closed.Load() {
-		return
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			// The only expected panic is send-on-closed-channel from
-			// the tiny race between closed.Store and this send; drop
-			// the event.
-			_ = r
-		}
-	}()
+	// A nil (no stream) or full channel must never block processing.
 	select {
 	case am.eventCh <- ev:
 	default:
@@ -251,8 +222,6 @@ func (am *alertManager) ack(key string) error {
 	ev := core.AlertEvent{Type: core.AlertAcked, Alert: *a, At: now}
 	am.appendHistoryLocked(ev)
 	am.mu.Unlock()
-
-	am.publish(ev)
 	return nil
 }
 
@@ -260,19 +229,14 @@ func (am *alertManager) ack(key string) error {
 // and is called by the sweep ticker. Emits one cleared event per alert.
 func (am *alertManager) sweep(now time.Time) {
 	am.mu.Lock()
-	var cleared []core.AlertEvent
 	for key, a := range am.active {
 		if now.Sub(a.LastFired) >= am.activeWindow {
 			delete(am.active, key)
 			ev := core.AlertEvent{Type: core.AlertCleared, Alert: *a, At: now}
 			am.appendHistoryLocked(ev)
-			cleared = append(cleared, ev)
 		}
 	}
 	am.mu.Unlock()
-	for i := range cleared {
-		am.publish(cleared[i])
-	}
 }
 
 // activeAlerts returns the current alerts sorted oldest-first (by
@@ -320,5 +284,16 @@ func (am *alertManager) activeCount() int {
 
 // subscribe returns the alert event stream (WS /alerts/stream).
 func (am *alertManager) subscribe() (ch <-chan core.AlertEvent, unsub func()) {
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if am.closed.Load() {
+		done := make(chan core.AlertEvent)
+		close(done)
+		return done, func() {}
+	}
+	if am.eventBus == nil {
+		am.eventCh = make(chan core.AlertEvent, alertEventBufferSize)
+		am.eventBus = observable.NewObservable(am.eventCh)
+	}
 	return am.eventBus.Subscribe()
 }

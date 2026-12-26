@@ -32,6 +32,7 @@ func alertPoint(driver, tag string, value any) core.DataPoint {
 // exactly one event per identity.
 func TestAlertRegistryFireMergeStream(t *testing.T) {
 	am := newAlertManager(time.Hour)
+	defer am.stop()
 	ch, unsub := am.subscribe()
 	defer unsub()
 	rule := testAlertRule{"high-temp"}

@@ -56,6 +56,8 @@ func (r *engineRuntime) Start(ctx context.Context, config *core.Config) error {
 	r.eng.transportMgr.bufferRequested = config.Global.Buffer.Enabled
 	r.eng.transportMgr.bufferRequired = config.Global.Buffer.Required
 	r.eng.transportMgr.transportCancels = make(map[string]context.CancelFunc)
+	clear(r.eng.driverReg.writeRevisions)
+	clear(r.eng.driverReg.driverConfigs)
 	r.eng.driverReg.tagGroups = make(map[string]map[string]string)
 	r.eng.mu.Unlock()
 
@@ -109,6 +111,7 @@ func (r *engineRuntime) Start(ctx context.Context, config *core.Config) error {
 		return err
 	}
 
+	r.eng.processing.alerts.start(r.ctx, r.eng.processing.alertActiveWindow)
 	r.eng.processing.startProcessingWorkers()
 
 	// Replay persisted dead letters: entries that
@@ -121,12 +124,6 @@ func (r *engineRuntime) Start(ctx context.Context, config *core.Config) error {
 		r.eng.writes.deadLetters.queue = replayed
 		r.eng.writes.deadLetters.mu.Unlock()
 	}
-
-	// Build this run's alert registry with the
-	// configured active window and start its sweep loop. It is rebuilt
-	// on every Start alongside the rest of the pipeline state.
-	r.eng.processing.alerts = newAlertManager(r.eng.processing.alertActiveWindow)
-	r.eng.processing.alerts.start(r.ctx)
 
 	// Start derived tag evaluator if configured.
 	if len(config.DerivedTags) > 0 {

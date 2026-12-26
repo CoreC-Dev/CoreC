@@ -50,6 +50,44 @@ func TestObservable(t *testing.T) {
 	close(src)
 }
 
+func TestObservableSourceClosure(t *testing.T) {
+	src := make(chan int, 1)
+	obs := NewObservable(src)
+	ch, unsub := obs.Subscribe()
+	src <- 42
+	close(src)
+
+	select {
+	case v := <-ch:
+		if v != 42 {
+			t.Fatalf("expected buffered event, got %d", v)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing buffered event")
+	}
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatal("expected stream to close")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("source closure did not close subscription")
+	}
+	unsub()
+	unsub()
+
+	late, cancel := obs.SubscribeWithBuffer(1)
+	defer cancel()
+	select {
+	case _, ok := <-late:
+		if ok {
+			t.Fatal("unexpected event after source closure")
+		}
+	default:
+		t.Fatal("subscription to a drained source must already be closed")
+	}
+}
+
 func TestObservableDropped(t *testing.T) {
 	src := make(chan int, 10)
 	obs := NewObservable(src)
