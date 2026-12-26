@@ -48,9 +48,9 @@ go build -o corec-mcp ./cmd/corec-mcp
 | `list_drivers` | `GET /drivers` | 驱动清单：类型、状态、点位数 |
 | `driver_status` | `GET /drivers/{name}` | 单个驱动状态（连接态、读取/错误/重连计数、点位数） |
 | `list_tags` | `GET /tags?driver=&tag=` | 点位最新值，可按驱动、标签名子串过滤 |
-| `read_tag` | `GET /tags?driver=<d>&tag=<t>`（REST 侧 `tag` 为子串过滤，工具内再精确匹配） | 精确读一个点的最新缓存值 |
+| `read_tag` | `GET /tags?driver=<d>&tag=<t>` | 精确匹配驱动和点名。无精确缓存时返回空 `tags`，不将相似点当作结果；同名设备需另查完整快照 |
 | `get_tags_catalog` | `GET /tags/catalog?driver=&limit=&cursor=` | 已配置点位目录：地址、类型、采集周期、变换与写保护；不含实时值、连接设置或凭据，按 `next_cursor` 翻页 |
-| `list_alerts` | `GET /alerts` | 活动告警及确认状态 |
+| `list_alerts` | `GET /alerts` | 活动告警及确认状态。`active_count`、`acked_count`、`unacked_count` 是筛选后数量，`total_active`、`total_acked` 是全实例数量 |
 | `list_paused_drivers` | `GET /drivers/paused` | 当前被暂停采集的驱动 |
 | `get_configs` | `GET /configs/projection?scope=&name=` | 配置的脱敏投影：驱动/传输/规则结构与标签保留，凭据替换为占位符并在 `redacted` 列出路径；`/configs/raw`（明文凭据）不对智能体开放 |
 | `list_transports` | `GET /transports` | 传输清单：类型、状态、发布/失败计数、队列深度 |

@@ -322,13 +322,17 @@ func (s *server) callCoreRead(name string, args map[string]any) (string, bool) {
 		if isErr {
 			return text, true
 		}
-		return exactTag(text, driver, tag), false
+		return exactTag(text, driver, tag)
 	case "list_alerts":
 		q := url.Values{}
 		if d := argStr(args, "driver"); d != "" {
 			q.Set("driver", d)
 		}
-		return s.get("/alerts" + withQuery(q))
+		text, bad := s.get("/alerts" + withQuery(q))
+		if bad {
+			return text, true
+		}
+		return scopedAlerts(text, q.Get("driver"))
 	case "list_paused_drivers":
 		return s.get("/drivers/paused")
 	default:
@@ -383,7 +387,11 @@ func (s *server) callEvidence(name string, args map[string]any) (string, bool) {
 				q.Set(key, v)
 			}
 		}
-		return s.get("/write/failed" + withQuery(q))
+		text, bad := s.get("/write/failed" + withQuery(q))
+		if bad {
+			return text, true
+		}
+		return scopedFailures(text, q.Get("driver"), q.Get("tag"))
 	case "diagnostics_snapshot":
 		q := url.Values{}
 		for _, key := range []string{"driver", "transport", "tag", "since", "until", "include"} {
@@ -529,37 +537,4 @@ func (s *server) do(req *http.Request) (string, bool) {
 		return fmt.Sprintf("HTTP %d %s: %s", resp.StatusCode, http.StatusText(resp.StatusCode), text), true
 	}
 	return text, false
-}
-
-// exactTag narrows a GET /tags substring result to the single point the caller
-// named. The REST endpoint matches the tag parameter as a SUBSTRING, so without
-// this filter read_tag("temp") would also return "temp_in" and "temp_out" -- and
-// the agent would silently reason about the wrong values.
-//
-// An unparseable body, or a match whose driver differs, is passed through
-// unchanged: the adapter relays what the engine said, it does not turn a
-// response into a prettier lie.
-func exactTag(raw, driver, tag string) string {
-	var body struct {
-		Tags map[string]json.RawMessage `json:"tags"`
-	}
-	if err := json.Unmarshal([]byte(raw), &body); err != nil || body.Tags == nil {
-		return raw
-	}
-	want, ok := body.Tags[tag]
-	if !ok {
-		return raw
-	}
-	var identity struct {
-		Driver string `json:"driver"`
-	}
-	if err := json.Unmarshal(want, &identity); err != nil || (identity.Driver != "" && identity.Driver != driver) {
-		return raw
-	}
-	out := map[string]any{"tags": map[string]json.RawMessage{tag: want}}
-	b, err := json.Marshal(out)
-	if err != nil {
-		return raw
-	}
-	return string(b)
 }

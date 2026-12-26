@@ -351,7 +351,7 @@ func TestEvidenceToolsForwardQueries(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gotPath = r.URL.Path
 				gotQuery = r.URL.RawQuery
-				_, _ = w.Write([]byte(`{ok:true}`))
+				_, _ = w.Write([]byte(`{"failed_writes":[],"count":0}`))
 			}))
 			defer srv.Close()
 
