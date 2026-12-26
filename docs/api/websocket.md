@@ -15,7 +15,7 @@ CoreC 提供五个 WebSocket 端点，用于实时推送数据点、日志、流
 
 WebSocket 端点同样受认证中间件保护。Token 的携带方式：
 
-- **子协议（首选）**：`Sec-WebSocket-Protocol: token.<URL编码secret>`，不进入访问日志。
+- **浏览器子协议（首选）**：同时提供 `corec.v1` 和 `token.<URL编码secret>`。服务器只协商并返回 `corec.v1`；认证串不放入 URL，也不作为选中的子协议返回。仅提供令牌而未提供应用协议时，浏览器会拒绝未选定协议的连接。未提供子协议的非浏览器客户端仍可用请求头认证。
 - **`?token=` 查询参数（legacy 回退）**：会进入访问日志。
 - **`Authorization: Bearer` 请求头**：适用于支持自定义 Header 的非浏览器客户端。
 

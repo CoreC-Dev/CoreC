@@ -44,7 +44,9 @@ func setWSAllowedOrigins(origins []string) {
 // configured allowed origins. When no origins are configured (permissive mode),
 // it allows all origins — matching corsMiddleware's behavior.
 func acceptWS(w http.ResponseWriter, r *http.Request) (*websocket.Conn, error) {
-	opts := &websocket.AcceptOptions{}
+	// A browser offering subprotocols requires a selected application protocol.
+	// Never select (and thus echo) the separate token.* credential.
+	opts := &websocket.AcceptOptions{Subprotocols: []string{"corec.v1"}}
 	allowed := getWSAllowedOrigins()
 	if len(allowed) == 0 {
 		// Permissive mode: allow any origin (local/dev default).

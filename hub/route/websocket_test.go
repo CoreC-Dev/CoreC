@@ -19,6 +19,30 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
+func TestBrowserStreamProtocol(t *testing.T) {
+	log.Init(slog.LevelInfo, "text")
+	ts := newTestServer("stream-test", &mockEngineV2{alertStreamCh: make(chan core.AlertEvent, 1)})
+	defer ts.Close()
+	for _, path := range []string{"/tags/stream", "/logs", "/alerts/stream"} {
+		t.Run(path, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			c, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+path,
+				&websocket.DialOptions{Subprotocols: []string{"corec.v1", "token.stream-test"}})
+			if resp != nil && resp.Body != nil {
+				defer resp.Body.Close()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.CloseNow()
+			if got := resp.Header.Values("Sec-WebSocket-Protocol"); len(got) != 1 || got[0] != "corec.v1" || c.Subprotocol() != "corec.v1" {
+				t.Fatal("upgrade must select only the public application protocol")
+			}
+		})
+	}
+}
+
 // TestStreamTagsWebSocket verifies that the /tags/stream WebSocket endpoint
 // accepts a connection and forwards subscribed data points as JSON.
 func TestStreamTagsWebSocket(t *testing.T) {
