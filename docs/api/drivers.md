@@ -207,7 +207,7 @@ curl http://localhost:9090/drivers/plc1/tags \
 
 ## 驱动连通性测试
 
-用一份**尚未保存**的驱动配置创建临时驱动实例，按配置驱动的真实生命周期（创建 → 初始化 → 启动连接）试连一次，测出连接耗时，然后**必定关闭**。用于在保存驱动配置前验证 host/port/endpoint 等参数是否可达。
+用一份**尚未保存**的驱动配置创建临时驱动实例，在初始化、启动后核验驱动报告的连接状态，再关闭实例。`Start` 返回成功可能只是启动了后台重连。测试不读取标签样本、不写设备；连接成功也不能证明标签地址、采样或写入可用。
 
 ### 请求
 
@@ -251,6 +251,7 @@ Content-Type: application/json
 {
   "ok": true,
   "connected": true,
+  "state": "connected",
   "latency_ms": 12,
   "driver_type": "modbus-tcp"
 }
@@ -262,6 +263,7 @@ Content-Type: application/json
 {
   "ok": false,
   "connected": false,
+  "state": "connecting",
   "error": "dial tcp 192.168.1.100:502: connect: connection refused",
   "latency_ms": 3,
   "driver_type": "modbus-tcp"
@@ -271,9 +273,10 @@ Content-Type: application/json
 | 字段 | 类型 | 说明 |
 |:---|:---|:---|
 | `ok` | bool | 生命周期是否以连通结束（等价于 `connected`） |
-| `connected` | bool | `Init` + `Start`（连接）是否成功 |
+| `connected` | bool | 临时驱动是否在超时前报告 `connected` |
+| `state` | string | 驱动报告的连接状态，或 `init_failed`、`start_failed`、`timeout`。初次连接失败且准备重试时为 `connecting`，测试结束即停止临时实例，不改变正式驱动的自动恢复策略 |
 | `error` | string | 失败信息（仅失败时出现）；超时为 `"driver test timed out after 5s"` |
-| `latency_ms` | int | 连接尝试耗时（初始化+启动，不含 teardown），毫秒 |
+| `latency_ms` | int | 连接尝试耗时（初始化、启动与状态核验，不含 teardown），毫秒 |
 | `driver_type` | string | 回显请求的 `type` |
 
 #### 请求非法 — `400 Bad Request`

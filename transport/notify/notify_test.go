@@ -319,6 +319,59 @@ func TestNotifyPartialFailureDoesNotSuppressRetry(t *testing.T) {
 	}
 }
 
+func TestNotifyPublishOutcome(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch hits.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusForbidden)
+		case 2:
+			w.WriteHeader(http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer srv.Close()
+	target := &NotifyTransport{}
+	cfg := core.TransportConfig{Name: "test", Settings: map[string]any{
+		"channel": "slack", "webhook-url": srv.URL + "/secret", "cooldown": "5m",
+	}}
+	if err := target.Init(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := target.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer target.Stop()
+	label, id := target.TestTarget()
+	if label != srv.Listener.Addr().String() || id == "" {
+		t.Fatalf("unexpected target: %q %q", label, id)
+	}
+	point := makePoint("a", 1, "rule")
+	check := func(want string, wantErr bool) {
+		t.Helper()
+		outcome, err := target.PublishWithOutcome(t.Context(), point)
+		if outcome != want || (err != nil) != wantErr {
+			t.Fatalf("want outcome=%s error=%v, got %s %v", want, wantErr, outcome, err)
+		}
+	}
+	check("rejected", true)
+	check("unknown", false)
+	check("suppressed", false)
+	if err := target.PublishBatch(t.Context(), []core.DataPoint{point}); err != nil {
+		t.Fatalf("suppression must not retry or trigger fallback: %v", err)
+	}
+	point = makePoint("b", 1, "other-rule")
+	check("sent", false)
+	srv.Close()
+	point = makePoint("c", 1, "third-rule")
+	check("unknown", true)
+	check("unknown", true)
+	if status := target.Status(); status.Published != 2 || status.Failed != 3 || hits.Load() != 3 {
+		t.Fatalf("unexpected accounting or cooldown: %+v hits=%d", status, hits.Load())
+	}
+}
+
 func TestNotifyTransportOnChannels(t *testing.T) {
 	tr, _ := NewNotifyTransport(core.TransportConfig{Name: "n", Type: "notify"})
 	if tr.OnCommand() != nil {

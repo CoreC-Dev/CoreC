@@ -246,6 +246,43 @@ func TestDriverTestBadJSON(t *testing.T) {
 	}
 }
 
+type pendingTestDriver struct {
+	fakeTestDriver
+	readyAfter int
+	polls      int
+}
+
+func (d *pendingTestDriver) Status() core.DriverStatus {
+	d.polls++
+	if d.readyAfter > 0 && d.polls >= d.readyAfter {
+		return core.DriverStatus{State: core.StateConnected}
+	}
+	return core.DriverStatus{State: core.StateConnecting}
+}
+
+func TestDriverTestPendingConnection(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		readyAfter int
+		timeout    time.Duration
+		state      string
+	}{
+		{"eventually connected", 2, 2 * time.Second, "connected"},
+		{"no confirmation", 0, 50 * time.Millisecond, "timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			driver := &pendingTestDriver{readyAfter: tc.readyAfter}
+			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+			defer cancel()
+			result := <-runDriverTestLifecycle(ctx, driver, core.DriverConfig{Name: "pending"})
+			if result.state != tc.state || (result.err == "") != (tc.state == "connected") {
+				t.Fatalf("unexpected outcome: %+v", result)
+			}
+			waitForCond(t, 2*time.Second, driver.stopCalled.Load, "pending driver not stopped")
+		})
+	}
+}
+
 func TestDriverTestDefaultName(t *testing.T) {
 	registerFakeTestDrivers()
 
