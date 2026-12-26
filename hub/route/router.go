@@ -57,6 +57,7 @@ func router(ctx context.Context, secret string, allowedOrigins []string, rateLim
 		r.Put("/configs", updateConfigs)
 		r.Patch("/configs", patchConfigs)
 		r.Post("/configs/validate", validateConfigs)
+		r.Post("/configs/persist", persistConfigs)
 		// Config change audit trail: who changed what, when.
 		r.Get("/configs/audit", getConfigAudit)
 

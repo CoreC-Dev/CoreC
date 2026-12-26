@@ -75,7 +75,8 @@ API 内置 CORS 中间件，用于支持浏览器端仪表盘跨域访问。行�
 |:---|:---|
 | `Access-Control-Allow-Origin` | 默认 `*`；或白名单中匹配的 Origin 原值 |
 | `Access-Control-Allow-Methods` | `GET, POST, PUT, PATCH, OPTIONS` |
-| `Access-Control-Allow-Headers` | `Content-Type, Authorization` |
+| `Access-Control-Allow-Headers` | `Content-Type, Authorization, If-Match, If-Backup-SHA256` |
+| `Access-Control-Expose-Headers` | `ETag, X-Config-Capabilities, X-Config-Env, X-Config-Apply, X-Config-Persistence, X-Config-Backup, X-Config-Backup-Name, X-Config-Restart, X-Backup-SHA256` |
 | `Access-Control-Max-Age` | `86400`（24 小时） |
 
 `OPTIONS` 预检请求直接返回 `204 No Content`。
@@ -100,16 +101,19 @@ API 内置 CORS 中间件，用于支持浏览器端仪表盘跨域访问。行�
 |:---|:---|:---|
 | `200 OK` | 请求成功 | 所有 `GET` 端点、`POST /write` 成功、`POST /write/batch`（含部分失败）、`POST /drivers/test` 与 `POST /transports/{name}/test`（连通与不通都是 200） |
 | `201 Created` | 资源已创建 | `POST /configs/backups` 手动快照成功 |
-| `204 No Content` | 操作成功，无响应体 | `PUT /configs`、`PATCH /configs`、`PATCH /rules/disable`、`POST /configs/backups/{name}/restore`、资源级 `DELETE /drivers/{name}`、`DELETE /transports/{name}`、`DELETE /rules/{name}`、`POST /drivers/{name}/pause`、`POST /drivers/{name}/resume`、`POST /alerts/ack` |
+| `204 No Content` | 操作成功，无响应体 | `PUT /configs`、`PATCH /configs`、`POST /configs/persist`、`PATCH /rules/disable`、`POST /configs/backups/{name}/restore`、资源级 `DELETE /drivers/{name}`、`DELETE /transports/{name}`、`DELETE /rules/{name}`、`POST /drivers/{name}/pause`、`POST /drivers/{name}/resume`、`POST /alerts/ack` |
 | `400 Bad Request` | 请求格式错误 | JSON 解析失败、规则名/索引不存在、`POST /write` 目标驱动不存在或未连接、`POST /write` 与 `/write/batch` 缺失 `type` 字段、批量写空数组或超 128 条、备份名非法或备份校验失败、PATCH 配置键不合法、`PUT /configs` 的 `path` 校验失败（绝对路径/越出配置目录）等 |
 | `401 Unauthorized` | 认证失败 | Token 缺失或不匹配 |
 | `404 Not Found` | 资源不存在 | 驱动/传输名称未找到、规则名未找到、告警键不存在、配置备份不存在 |
+| `409 Conflict` | 配置状态冲突 | 环境引用需确认、无法核实未展开原文或无待重试的保存 |
+| `412 Precondition Failed` | 配置版本冲突 | `If-Match` 与活动配置版本不匹配，或 `If-Backup-SHA256` 与备份内容不匹配 |
 | `413 Request Entity Too Large` | 请求体积超限 | `POST /ingest/preview` 的请求体、样本或主题超限 |
 | `422 Unprocessable Entity` | 全部批量写失败 | `POST /write/batch` 请求合法但所有指令均被设备层面拒绝 |
+| `428 Precondition Required` | 缺少明确的配置版本 | 重试保存要求单个明确的 `If-Match`；按摘要恢复还要求单个 `If-Backup-SHA256` |
 | `429 Too Many Requests` | 请求频率超限 | 触发速率限制中间件（`global.api.rate-limit-per-sec`，按客户端 IP 令牌桶，超限响应带 `Retry-After: 1`） |
 | `500 Internal Server Error` | 内部错误 | 写入失败、配置应用失败、资源级 DELETE 应用失败等（响应体为脱敏的 `internal server error`，真实原因仅记录服务端日志） |
 | `501 Not Implemented` | 能力不支持 | `POST /ingest/preview` 未注入纯解析适配器，或引擎未实现端点依赖的可选角色接口（如 `GET /write/history` 需要 `core.WriteAuditor`、`POST /rules/preview` 需要 `core.RulePreviewer`、`GET /alerts`/`POST /alerts/ack`/`WS /alerts/stream` 需要 `core.AlertProvider`/`core.AlertStreamer`、驱动暂停/恢复与 `GET /drivers/paused` 需要暂停角色、`GET /configs/audit` 需 executor 注入审计函数） |
-| `503 Service Unavailable` | 服务状态不满足 | 空配置启动（无配置文件路径）时访问配置/备份端点、`GET /configs` 无活动配置、`GET /healthz/ready` 引擎未就绪 |
+| `503 Service Unavailable` | 服务状态不满足 | 空配置启动（无配置文件路径）时访问配置/备份端点、`GET /configs` 无活动配置、`POST /configs/persist` 重试保存仍失败、`GET /healthz/ready` 引擎未就绪 |
 
 ## 端点索引
 
@@ -122,16 +126,17 @@ API 内置 CORS 中间件，用于支持浏览器端仪表盘跨域访问。行�
 | `GET` | `/healthz/live` | 否 | 存活探针（Kubernetes liveness） |
 | `GET` | `/healthz/ready` | 否 | 就绪探针（Kubernetes readiness） |
 | `GET` | `/configs` | 是 | 获取当前配置概要（脱敏） |
-| `GET` | `/configs/raw` | 是 | 获取完整配置 YAML 原文（含明文凭据与环境变量展开值，供配置中心编辑器；注意回存会材料化 `${ENV}` 引用） |
+| `GET` | `/configs/raw` | 是 | 获取含凭据的配置与版本；编辑时用 `?source=1` 保留环境引用，默认返回展开值 |
 | `GET` | `/configs/projection` | 是 | 获取配置的脱敏投影：结构完整、凭据替换为占位符，`redacted` 列出被替换的字段路径 |
-| `PUT` | `/configs` | 是 | 全量重载配置（变更前自动快照到服务端备份） |
-| `PATCH` | `/configs` | 是 | 增量更新配置 |
-| `POST` | `/configs/validate` | 是 | 配置 dry-run 校验（不应用） |
+| `PUT` | `/configs` | 是 | 全量重载配置，返回版本、应用、持久化、备份及重启回执 |
+| `PATCH` | `/configs` | 是 | 按 `If-Match` 更新运行时设置并返回版本，不写盘 |
+| `POST` | `/configs/validate` | 是 | 配置预检（不应用），返回告警、待重启范围和环境引用风险 |
+| `POST` | `/configs/persist` | 是 | 仅重试指定版本未成功的持久化，不重新应用 |
 | `GET` | `/configs/audit` | 是 | 配置变更审计轨迹（最近 500 次成功变更：何时、来自哪个调用方、改了什么） |
 | `GET` | `/configs/backups` | 是 | 列出服务端配置备份（新→旧，仅元数据，保留最近 10 份） |
 | `GET` | `/configs/backups/{name}` | 是 | 读取指定备份 YAML 原文（安全姿态同 `/configs/raw`） |
 | `POST` | `/configs/backups` | 是 | 手动创建当前磁盘配置快照 |
-| `POST` | `/configs/backups/{name}/restore` | 是 | 恢复指定备份（走完整校验链，不绕过校验） |
+| `POST` | `/configs/backups/{name}/restore` | 是 | `?reviewed=1` 同时核对目标 `If-Match` 和备份内容 `If-Backup-SHA256` 后恢复 |
 | `GET` | `/drivers` | 是 | 列出所有驱动状态 |
 | `GET` | `/drivers/{name}` | 是 | 获取指定驱动状态 |
 | `GET` | `/drivers/{name}/tags` | 是 | 获取指定驱动最新标签值 |
@@ -142,7 +147,7 @@ API 内置 CORS 中间件，用于支持浏览器端仪表盘跨域访问。行�
 | `POST` | `/drivers/{name}/resume` | 是 | 恢复指定驱动的采集（下一 tick 起效） |
 | `GET` | `/transports` | 是 | 列出所有传输状态 |
 | `GET` | `/transports/{name}` | 是 | 获取指定传输状态 |
-| `POST` | `/transports/{name}/test` | 是 | 向该运行中传输发布一条测试消息（会真实送达通知渠道）；返回 `{ok,message}`，连通与失败均 200，名称不存在 404 |
+| `POST` | `/transports/{name}/test` | 是 | 向运行中传输真实发布测试点，返回 `{ok,outcome,message}`。发布结果均为 200，名称不存在 404，确认的通知目标不匹配 409 |
 | `DELETE` | `/transports/{name}` | 是 | 删除单个传输——被规则引用时返回 400 并说明原因；同上走完整安全链 |
 | `POST` | `/ingest/preview` | 是 | [离线解析入站样本](data.md#ingest-preview)，不连接、不发布、不进入引擎管道 |
 | `GET` | `/tags/catalog` | 是 | 已配置点位清单（地址/类型/变换/写保护），分页；不含点位值与配置凭据 |
@@ -167,6 +172,13 @@ API 内置 CORS 中间件，用于支持浏览器端仪表盘跨域访问。行�
 ::: tip 传输管理端点
 `GET /transports` 与 `GET /transports/{name}` 用于查询传输运行状态，返回 `TransportStatus`（含 `name`、`type`、`state`、`published`、`failed`、`received`、`last_publish`、`queue_size`、`dropped_commands` 及可选的 `delivery`）。`{name}` 不存在时返回 `404 Not Found`。主备切换、落盘、回放和丢弃的计数与事件见[路由交付统计](./stats#路由交付统计)。
 :::
+
+### 传输测试的外发与回执
+
+`POST /transports/{name}/test` 不是试算或连接检查。它向指定传输发布 `test-notification = 1`（规则键 `test`），可能通知真实收件人或触发下游操作。先核对运行中的目标。通知传输的 `GET /transports/{name}` 详情提供 `test_target`（接收主机或邮件收件人）和 `test_target_id`；将后者作为 `?target_id=...` 传回，实例已变时拒绝外发。未提供此参数时按名称发布。
+
+- `sent`：通知渠道接受了请求，不能证明最终收件人收到；`accepted`：普通传输接受了测试点，不确认外部送达。仅这两种结果为 `ok:true`。
+- `suppressed`：命中同一规则键的冷却，本次未外发；`rejected`：接收端明确拒绝；`unknown`：没有可靠的送达回执。若请求超时或结果未知，先核对接收端，避免重复发送。
 
 ### WebSocket 端点
 

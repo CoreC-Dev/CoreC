@@ -40,8 +40,9 @@ func (h IfMatch) Matches(current string) bool {
 var ErrConfigChanged = errors.New("configuration changed; reload and review the diff before applying")
 
 type putConfigRequest struct {
-	Path    string `json:"path"`
-	Payload string `json:"payload"`
+	Path                    string `json:"path"`
+	Payload                 string `json:"payload"`
+	AllowEnvMaterialization bool   `json:"allow_env_materialization"`
 }
 
 // ConfigAuditFunc serves GET /configs/audit (wired by the executor to
@@ -89,24 +90,34 @@ func getConfigs(w http.ResponseWriter, r *http.Request) {
 	render(w, r, http.StatusServiceUnavailable, map[string]any{"error": "no active configuration"})
 }
 
-// getConfigsRaw handles GET /configs/raw. It returns the FULL active
-// configuration as YAML text with all values in plaintext, including secrets
-// (api.secret, mqtt/http/driver passwords, webhook-secrets, auth headers).
-//
-// Unlike GET /configs (a names-only summary with secret-set boolean), this
-// exposes the complete config so the Dashboard's Config Center can populate
-// its YAML editor with the server's real configuration. The endpoint is
-// authenticated (behind the same Bearer-token middleware as all /configs/*
-// routes), so only operators with the API secret can retrieve it.
-//
-// Content-Type is application/yaml because the payload is a YAML document the
-// frontend feeds directly into a Monaco YAML editor.
+// GET /configs/raw returns expanded YAML by default; ?source=1 asks for
+// the version-bound editor document with environment references intact.
+// Both can contain literal credentials and require the same authentication.
 func getConfigsRaw(w http.ResponseWriter, r *http.Request) {
-	if GetRawConfigFunc == nil {
+	var yamlText string
+	var receipt ConfigReceipt
+	var err error
+	switch {
+	case ConfigOps != nil:
+		var env string
+		yamlText, env, receipt, err = ConfigOps.Snapshot(r.URL.Query().Get("source") == "1")
+		capabilities := "conditional-restore, conditional-patch, persist-retry, env-source, receipts"
+		if _, ok := ConfigOps.(reviewedBackupRestorer); ok {
+			capabilities += ", backup-sha256"
+		}
+		w.Header().Set("X-Config-Capabilities", capabilities)
+		w.Header().Set("X-Config-Env", env)
+	case GetRawConfigFunc != nil:
+		yamlText, receipt.ETag, err = GetRawConfigFunc()
+	default:
 		renderInternalError(w, r, fmt.Errorf("raw config endpoint not wired"))
 		return
 	}
-	yamlText, etag, err := GetRawConfigFunc()
+	w.Header().Set("Cache-Control", "no-store")
+	if errors.Is(err, ErrSourceUnavailable) {
+		renderError(w, r, http.StatusConflict, ErrSourceUnavailable.Error())
+		return
+	}
 	if err != nil {
 		slog.Error("failed to produce raw config",
 			"method", r.Method,
@@ -116,8 +127,7 @@ func getConfigsRaw(w http.ResponseWriter, r *http.Request) {
 		renderInternalError(w, r, err)
 		return
 	}
-	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "no-store")
+	receipt.setHeaders(w.Header())
 	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	if _, err := io.WriteString(w, yamlText); err != nil {
@@ -125,14 +135,9 @@ func getConfigsRaw(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// validateConfigs handles POST /configs/validate. It performs a dry-run
-// validation of the submitted config payload WITHOUT applying it, so the
-// Dashboard can surface parse/validation errors before the operator commits a
-// PUT /configs.
-//
-// Request body: {"payload": "<yaml string>"} (same shape as PUT /configs).
-// Response: 200 {"valid": true} on success, or 400 {"valid": false, "error":
-// "<message>"} on validation failure.
+// validateConfigs previews a candidate against the requested base revision
+// without applying it. Validation errors are caller-fixable; stale versions
+// must be reviewed against the current configuration before resubmission.
 func validateConfigs(w http.ResponseWriter, r *http.Request) {
 	var req putConfigRequest
 	if err := json.NewDecoder(limitedBody(r).Body).Decode(&req); err != nil {
@@ -144,11 +149,24 @@ func validateConfigs(w http.ResponseWriter, r *http.Request) {
 		renderError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	if ValidateFunc == nil {
+	if unsupportedCondition(w, r) {
+		return
+	}
+	var preview ConfigPreview
+	var vErr error
+	switch {
+	case ConfigOps != nil:
+		preview, vErr = ConfigOps.Preview(req.Payload, r.Header.Values("If-Match"))
+	case ValidateFunc != nil:
+		preview.Warnings, vErr = ValidateFunc(req.Payload)
+	default:
 		renderInternalError(w, r, fmt.Errorf("validate endpoint not wired"))
 		return
 	}
-	warnings, vErr := ValidateFunc(req.Payload)
+	if errors.Is(vErr, ErrConfigChanged) {
+		renderError(w, r, http.StatusPreconditionFailed, ErrConfigChanged.Error())
+		return
+	}
 	if vErr != nil {
 		slog.Info("config validate failed",
 			"method", r.Method,
@@ -158,7 +176,7 @@ func validateConfigs(w http.ResponseWriter, r *http.Request) {
 		render(w, r, http.StatusBadRequest, map[string]any{
 			"valid":    false,
 			"error":    vErr.Error(),
-			"warnings": warnings,
+			"warnings": preview.Warnings,
 		})
 		return
 	}
@@ -166,10 +184,12 @@ func validateConfigs(w http.ResponseWriter, r *http.Request) {
 		"method", r.Method,
 		"path", r.URL.Path,
 		"remote", r.RemoteAddr)
-	render(w, r, http.StatusOK, map[string]any{
-		"valid":    true,
-		"warnings": warnings,
-	})
+	result := map[string]any{"valid": true, "warnings": preview.Warnings}
+	if ConfigOps != nil {
+		result["restart_required"] = preview.Restart
+		result["env_materialization"] = preview.EnvMaterialization
+	}
+	render(w, r, http.StatusOK, result)
 }
 
 func buildConfigOverview(cfg *core.Config) configOverview {
@@ -216,12 +236,23 @@ func updateConfigs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if ReloadFunc == nil {
+	var receipt ConfigReceipt
+	var err error
+	condition := r.Header.Values("If-Match")
+	switch {
+	case ConfigOps != nil:
+		receipt, err = ConfigOps.Reload(req.Path, req.Payload, r.RemoteAddr, condition, req.AllowEnvMaterialization)
+	case ReloadFunc != nil:
+		receipt.ETag, err = ReloadFunc(req.Path, req.Payload, r.RemoteAddr, condition)
+	default:
 		renderInternalError(w, r, fmt.Errorf("config reload endpoint not wired"))
 		return
 	}
-	etag, err := ReloadFunc(req.Path, req.Payload, r.RemoteAddr, r.Header.Values("If-Match"))
 	if err != nil {
+		if errors.Is(err, ErrEnvMaterialization) {
+			renderError(w, r, http.StatusConflict, ErrEnvMaterialization.Error())
+			return
+		}
 		if errors.Is(err, ErrConfigChanged) {
 			renderError(w, r, http.StatusPreconditionFailed, ErrConfigChanged.Error())
 			return
@@ -249,7 +280,7 @@ func updateConfigs(w http.ResponseWriter, r *http.Request) {
 		renderInternalError(w, r, err)
 		return
 	}
-	w.Header().Set("ETag", etag)
+	receipt.setHeaders(w.Header())
 	slog.Info("config updated",
 		"method", r.Method,
 		"action", "reload",
@@ -271,11 +302,25 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if PatchFunc == nil {
+	if unsupportedCondition(w, r) {
+		return
+	}
+	var receipt ConfigReceipt
+	var err error
+	switch {
+	case ConfigOps != nil:
+		receipt, err = ConfigOps.Patch(req, r.RemoteAddr, r.Header.Values("If-Match"))
+	case PatchFunc != nil:
+		err = PatchFunc(req, r.RemoteAddr)
+	default:
 		renderInternalError(w, r, fmt.Errorf("config patch endpoint not wired"))
 		return
 	}
-	if err := PatchFunc(req, r.RemoteAddr); err != nil {
+	if errors.Is(err, ErrConfigChanged) {
+		renderError(w, r, http.StatusPreconditionFailed, ErrConfigChanged.Error())
+		return
+	}
+	if err != nil {
 		slog.Error("config patch failed",
 			"method", r.Method,
 			"path", r.URL.Path,
@@ -284,6 +329,7 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 		renderError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
+	receipt.setHeaders(w.Header())
 	slog.Info("config patched",
 		"method", r.Method,
 		"action", "patch",
