@@ -10,6 +10,7 @@ import (
 
 	"github.com/CoreC-Dev/CoreC/core"
 	"github.com/expr-lang/expr"
+	"github.com/expr-lang/expr/types"
 	"github.com/expr-lang/expr/vm"
 )
 
@@ -190,10 +191,17 @@ var (
 	reStringLit     = regexp.MustCompile(`'[^']*'`)
 )
 
-// compileExpr parses a DSL expression string into an evaluable node.
-// Uses expr.AllowUndefinedVariables() so that the `value` field (which
-// can be bool, int, float64, etc.) is type-checked at runtime rather
-// than compile time.
+// Keep the compile-time keys in sync with the runtime environment without
+// narrowing value to the type of any particular sample.
+var matchFields = func() types.Map {
+	fields := types.Map{}
+	for key, value := range pointEnv(core.DataPoint{}) {
+		fields[key] = types.TypeOf(value)
+	}
+	fields["value"] = types.Any
+	return fields
+}()
+
 func compileExpr(exprStr string) (exprNode, error) {
 	translated := translateExpr(exprStr)
 
@@ -201,7 +209,7 @@ func compileExpr(exprStr string) (exprNode, error) {
 		return nil, fmt.Errorf("empty expression")
 	}
 
-	program, err := expr.Compile(translated, expr.AsBool(), expr.AllowUndefinedVariables(), expr.DisableBuiltin("type"))
+	program, err := expr.Compile(translated, expr.Env(matchFields), expr.AsBool(), expr.DisableBuiltin("type"))
 	if err != nil {
 		return nil, fmt.Errorf("compile expression %q (translated: %q): %w", exprStr, translated, err)
 	}

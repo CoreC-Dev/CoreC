@@ -300,7 +300,7 @@ func newSimpleRule(cfg core.RuleConfig) (*simpleRule, error) {
 
 	r := &simpleRule{
 		name:         cfg.Name,
-		matchExpr:    cfg.Match,
+		matchExpr:    strings.TrimSpace(cfg.Match),
 		action:       action,
 		target:       cfg.Target,
 		targets:      targets,
@@ -311,8 +311,8 @@ func newSimpleRule(cfg core.RuleConfig) (*simpleRule, error) {
 	}
 
 	// Compile expression (ALL is handled separately at eval time)
-	if !strings.EqualFold(cfg.Match, "ALL") {
-		node, err := compileExpr(cfg.Match)
+	if !strings.EqualFold(r.matchExpr, "ALL") {
+		node, err := compileExpr(r.matchExpr)
 		if err != nil {
 			return nil, fmt.Errorf("invalid match expression %q: %w", cfg.Match, err)
 		}

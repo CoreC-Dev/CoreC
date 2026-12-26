@@ -44,9 +44,9 @@ func (r *ruleRole) SetRules(rules []core.RuleConfig) error {
 	return r.ruleEngine.SetRules(rules)
 }
 
-// ValidateRules compiles the rule set in a throwaway engine. The active rule
-// set is untouched; only expression/action construction errors are reported.
-func (r *ruleRole) ValidateRules(cfg *core.Config) error {
+// ValidateRules compiles the rule set and closes its file providers without
+// starting a data pipeline. CLI checks and live preflight share this compiler.
+func ValidateRules(cfg *core.Config) error {
 	probe := rule.NewEngine()
 	// Providers may start hot-reload goroutines; the probe is throwaway.
 	defer probe.CloseProviders()
@@ -66,7 +66,7 @@ func (r *ruleRole) ValidateRules(cfg *core.Config) error {
 }
 
 func (e *CoreCEngine) ValidateRules(cfg *core.Config) error {
-	return e.ruleSet.ValidateRules(cfg)
+	return ValidateRules(cfg)
 }
 
 func (r *ruleRole) GetRuleStats() []core.RuleStat {
