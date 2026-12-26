@@ -9,6 +9,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"net"
 	"os"
 	"sync"
 	"time"
@@ -16,15 +17,26 @@ import (
 	"github.com/simonvetter/modbus"
 )
 
-func main() {
+// Host runs stay on an unprivileged loopback port. The demo image sets
+// its own bind address and port for clients on the Compose network.
+func listenAddr() string {
+	host := os.Getenv("MOCKPLC_HOST")
+	if host == "" {
+		host = "127.0.0.1"
+	}
 	port := os.Getenv("MOCKPLC_PORT")
 	if port == "" {
-		port = "502"
+		port = "1502"
 	}
+	return net.JoinHostPort(host, port)
+}
+
+func main() {
+	addr := listenAddr()
 	h := &handler{}
 
 	server, err := modbus.NewServer(&modbus.ServerConfiguration{
-		URL:        "tcp://0.0.0.0:" + port,
+		URL:        "tcp://" + addr,
 		Timeout:    30 * time.Second,
 		MaxClients: 10,
 	}, h)
@@ -36,7 +48,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "failed to start: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Println("mock-plc: Modbus TCP server listening on :" + port + " (slave-id 1)")
+	fmt.Println("mock-plc: Modbus TCP server listening on " + addr + " (slave-id 1)")
 
 	ticker := time.NewTicker(1 * time.Second)
 	t := 0.0

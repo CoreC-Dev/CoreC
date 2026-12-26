@@ -16,7 +16,7 @@ CoreC 是一个纯 Go 单二进制程序，部署非常简单。本章介绍前�
 | 操作系统 | Linux / macOS / Windows | — |
 | 架构 | amd64 / arm64（Linux 另发布 armv7） | 树莓派等 ARM 设备同样支持，见 Release 构建矩阵 |
 | 内存 | 无硬性下限 | 占用随点位规模、DataBus 容量与缓冲配置而定 |
-| 网络 | 能访问设备协议端口与北向端点 | Modbus 502、S7 102、OPC UA 4840 等 |
+| 网络 | 本机试用只需回环接口 | 接入设备或配置外发时才需要相应端口，例如 Modbus 502、S7 102、OPC UA 4840 |
 
 ### 构建要求（仅源码构建需要）
 
@@ -49,13 +49,15 @@ go build -o corec ./cmd/corec
 ```text
 Usage of ./corec:
   -c string
-    	path to configuration file (shorthand) (default "config.yaml")
+        path to configuration file (shorthand) (default "config.yaml")
+  -check
+        validate configuration and exit without starting CoreC
   -config string
-    	path to configuration file (default "config.yaml")
+        path to configuration file (default "config.yaml")
   -log-level string
-    	override log level (debug, info, warn, error)
+        override log level (debug, info, warn, error)
   -version
-    	print version and exit
+        print version and exit
 ```
 
 > 发布构建从同一个 tag 注入命令行和管理 API 的版本。`-version` 与 `GET /version` 的 `version` 字段均不含前缀 `v`；未注入时均为 `dev`。
@@ -160,18 +162,13 @@ CoreC 启动时通过命令行参数指定配置文件路径，支持两种等�
 ./corec   # 等价于 ./corec -config config.yaml
 ```
 
-::: warning 配置文件必须存在
-CoreC 不会自动生成配置文件。如果配置文件不存在或路径错误，启动会直接报错退出：
-
-```text
-ERROR failed to load config path=config.yaml error="failed to read config file config.yaml: open config.yaml: no such file or directory"
-```
-请确保运行目录下有配置文件，或通过 `-c` 显式指定路径。
+::: tip 找不到配置文件？
+CoreC 不会自动创建或覆盖文件。先确认当前工作目录，已有配置用 `./corec -check -c /path/to/config.yaml` 指定。第一次使用可按下面的步骤新建配置。若错误指向 `tags-file`，请检查点位文件；其相对路径以主配置所在目录为准。
 :::
 
 ### 仅在本机启用管理 API
 
-首次安装时，在工作目录创建 `config.yaml`。下面的配置不连接设备或外部服务。保留 `${COREC_API_SECRET}` 占位符，由进程环境提供随机密钥；不要把密钥写进仓库。包内的 `config.example.yaml` 还列出了驱动、传输和规则示例，其监听地址为所有网卡，不能直接当作仅本机配置。
+首次安装时，在工作目录**新建** `config.yaml`。下面的空实例只在本机监听，不连接设备或外部服务。保留 `${COREC_API_SECRET}` 占位符，由进程环境提供随机密钥；不要把密钥写进仓库。包内 `config.example.yaml` 还包含注释掉的驱动、传输和规则示例。
 
 ```yaml
 global:
@@ -180,13 +177,23 @@ global:
     secret: ${COREC_API_SECRET}
 ```
 
-前台试运行（Bash、OpenSSL）：
+先检查，再前台启动（同一个 Bash 终端，需 OpenSSL）：
 
 ```bash
-secret=$(openssl rand -hex 32) && COREC_API_SECRET="$secret" ./corec -c config.yaml
+COREC_API_SECRET=$(openssl rand -hex 32) && export COREC_API_SECRET &&
+  ./corec -check -c config.yaml &&
+  ./corec -c config.yaml
 ```
 
-在另一终端[验证安装](#验证安装)。切换到 systemd 前先按 Ctrl+C 停止前台进程。
+`-check` 通过时退出码为 0；配置错误时非零退出，不会执行后一条命令。若提示 `global.api.secret` 的 `COREC_API_SECRET` 未解析，检查进程环境，不能使用占位符本身作密钥。空实例的无数据源、无传输警告不阻止启动。
+
+看到 `CoreC is running` 后，在另一终端检查：
+
+```bash
+curl -q --noproxy '*' -fsS --max-time 5 http://127.0.0.1:9090/healthz/ready
+```
+
+`{"status":"ready"}` 只表示就绪。按 Ctrl+C 停止前台进程，再任选一项：按[快速上手](./quickstart.md)接入本机模拟点并核对采样回执，或按下面的步骤安装为服务。正式部署请同时[验证安装](#验证安装)。
 
 ### Linux：使用 systemd
 
@@ -226,7 +233,7 @@ UMask=0077
 NoNewPrivileges=true
 WorkingDirectory=/var/lib/corec
 EnvironmentFile=/etc/corec/corec.env
-ExecStartPre=/bin/sh -c 'test -n "$$COREC_API_SECRET"'
+ExecStartPre=/usr/local/bin/corec -check -c /var/lib/corec/config.yaml
 ExecStart=/usr/local/bin/corec -c /var/lib/corec/config.yaml
 Restart=on-failure
 RestartSec=5
@@ -265,6 +272,7 @@ CoreC 管理 API 默认对浏览器开放 CORS：未配置 `global.api.allowed-o
 | 参数 | 简写 | 默认值 | 说明 |
 |:---|:---|:---|:---|
 | `-config` | `-c` | `config.yaml` | 配置文件路径 |
+| `-check` | — | 关闭 | 读取配置、引用的点位和规则文件，静态校验并编译规则，不改写文件、不启动引擎、不监听端口或连接设备；不验证运行时连通性 |
 | `-log-level` | — | 配置文件中的值 | 覆盖日志级别：`debug` / `info` / `warn` / `warning` / `error` / `silent` |
 | `-version` | — | — | 打印注入的版本号并退出（版本一致性校验用） |
 
@@ -297,5 +305,5 @@ get healthz/ready | jq -e '.status == "ready"'
 仅启用 API 的空管道可以就绪。`/healthz/live` 验证进程能响应；`/healthz/ready` 检查引擎就绪状态。就绪失败时查看响应和服务日志，不要把下游短时断连当作进程死亡。
 
 ::: tip 下一步
-安装验证通过后，前往 [快速上手](./quickstart.md) 编写你的第一份最小配置。
+在[快速上手](./quickstart.md)中选择本机模拟点或已获授权的设备，验证实际采样。
 :::

@@ -60,6 +60,7 @@ func TestDemoConfigsValid(t *testing.T) {
 }
 
 func TestExampleConfigValid(t *testing.T) {
+	t.Setenv("COREC_API_SECRET", "demo-token")
 	root := findModuleRoot(t)
 	example := filepath.Join(root, "config.example.yaml")
 	if _, err := config.Load(example); err != nil {

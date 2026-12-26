@@ -1,10 +1,10 @@
 package main
 
 import (
+	"crypto/rand"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/CoreC-Dev/CoreC/config"
 
@@ -21,6 +21,17 @@ func main() {
 	if len(files) == 0 {
 		fmt.Println("No config files found")
 		os.Exit(1)
+	}
+
+	// This offline fixture checker runs outside Compose. Supply temporary
+	// values only here, never in the CoreC loader or a running instance.
+	for _, key := range []string{"COREC_API_SECRET", "COREC_COMMAND_SECRET", "COREC_CLOUD_SECRET", "WEBHOOK_INGEST_SECRET"} {
+		if _, set := os.LookupEnv(key); !set {
+			if err := os.Setenv(key, rand.Text()); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
 	}
 
 	failed := 0
@@ -46,5 +57,4 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Println("OK    config.example.yaml")
-	_ = strings.TrimSpace
 }

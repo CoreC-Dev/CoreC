@@ -7,7 +7,7 @@
 
 - Docker + Docker Compose v2+
 - 首次运行会自动构建镜像（corec、mock-plc、http-sink、lora-sim），约 1-2 分钟
-- API 密钥通过 `COREC_API_SECRET` 环境变量注入（compose 已为 demo 预置 `demo-token`）；**生产部署请务必设置自己的强密钥，切勿沿用 demo 值**。配置模板中不硬编码密钥；未设该变量时 secret 保留字面占位符 `${COREC_API_SECRET}`（会通过长度校验，等于用公开串当密钥），生产务必显式设置强密钥。
+- API 密钥通过 `COREC_API_SECRET` 环境变量注入（Compose 已为 demo 预置 `demo-token`）。密钥引用缺失或为空时校验失败；**生产部署请务必设置自己的强密钥，切勿沿用 demo 值**。
 
 ## 快速开始
 
