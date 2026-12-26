@@ -2,6 +2,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -86,7 +87,7 @@ func parseNoValidateWithBase(data []byte, baseDir string) (*core.Config, error) 
 	var cfg core.Config
 	decodeErr := yaml.UnmarshalWithOptions(expanded, &cfg, yaml.DisallowUnknownField())
 	if decodeErr != nil {
-		return nil, unknownKeyError(decodeErr)
+		return nil, unknownKeyError(yamlDiagnostic(decodeErr))
 	}
 
 	if err := loadTagsFiles(&cfg, baseDir); err != nil {
@@ -94,6 +95,15 @@ func parseNoValidateWithBase(data []byte, baseDir string) (*core.Config, error) 
 	}
 
 	return &cfg, nil
+}
+
+// yamlDiagnostic keeps the location and message but drops the decoder's
+// source excerpt, which may contain adjacent plaintext or expanded secrets.
+func yamlDiagnostic(err error) error {
+	if e, ok := errors.AsType[yaml.Error](err); ok {
+		return errors.New(e.FormatError(false, false))
+	}
+	return err
 }
 
 // unknownKeyError rewrites the library's struct-tag-shaped message
@@ -159,7 +169,7 @@ func loadTagsFiles(cfg *core.Config, baseDir string) error {
 		}
 		var fileTags []core.TagConfig
 		if err := yaml.Unmarshal(expanded, &fileTags); err != nil {
-			return fmt.Errorf("driver %s: failed to parse tags file %s: %w", dc.Name, path, err)
+			return fmt.Errorf("driver %s: failed to parse tags file %s: %w", dc.Name, path, yamlDiagnostic(err))
 		}
 		if err := core.MergeFileAndInlineTags(dc, fileTags); err != nil {
 			return err

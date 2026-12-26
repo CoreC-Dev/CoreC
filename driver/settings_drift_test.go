@@ -43,6 +43,15 @@ func TestDriverSettingsAllowlistsCoverParsedKeys(t *testing.T) {
 			parsed := scanPackageSettings(t, pkg)
 			for key := range parsed {
 				settings := map[string]any{key: ""}
+				if pkg == "modbus" {
+					// Probe allowlists with values valid for the target field.
+					switch key {
+					case "slave-id", "port":
+						settings[key] = 1
+					case "host", "serial-device":
+						settings[key] = "test"
+					}
+				}
 				accepted := false
 				for _, v := range validators {
 					if err := v.ValidateSettings(settings); err == nil {

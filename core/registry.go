@@ -93,3 +93,9 @@ func RegisteredTransports() []string {
 type SettingsValidator interface {
 	ValidateSettings(settings map[string]any) error
 }
+
+// TagAddressValidator lets a driver check protocol-specific tag addresses
+// during configuration validation, without opening a connection.
+type TagAddressValidator interface {
+	ValidateTagAddress(address string) error
+}

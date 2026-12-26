@@ -294,13 +294,16 @@ func validatePositiveDuration(driverName, tagName, field, value string) error {
 // validateAPI checks that a shared secret is configured when the API
 // server is enabled, and enforces minimum secret length.
 func validateAPI(cfg *core.Config) error {
+	if err := validateCredential("global.api.secret", cfg.Global.API.Secret); err != nil {
+		return err
+	}
 	if cfg.Global.API.Listen != "" {
-		if cfg.Global.API.Secret == "" {
+		if strings.TrimSpace(cfg.Global.API.Secret) == "" {
 			return fmt.Errorf("api.secret is required when api.listen is set")
 		}
 		// Enforce a minimum secret length.
 		if len(cfg.Global.API.Secret) < 8 {
-			return fmt.Errorf("api.secret must be at least 8 characters, got %d", len(cfg.Global.API.Secret))
+			return fmt.Errorf("global.api.secret must be at least 8 characters")
 		}
 	}
 	return nil
@@ -465,12 +468,15 @@ func validateDerivedTags(cfg *core.Config) error {
 	return nil
 }
 
-// validateDriverSettings runs each driver's optional core.SettingsValidator:
+// validateDriverSettings runs the optional settings and tag address validators:
 // it constructs via the factory, type-asserts the role, validates, and
 // discards the instance. Construction is pure (no connection); the earlier
 // validateDrivers pass already rejects unknown types.
 func validateDriverSettings(cfg *core.Config) error {
 	for i := range cfg.Drivers {
+		if err := validateSettingsCredentials("drivers", i, cfg.Drivers[i].Settings); err != nil {
+			return err
+		}
 		driver, err := core.CreateDriver(cfg.Drivers[i])
 		if err != nil {
 			// Unknown type: already reported by the earlier validateDrivers
@@ -482,6 +488,14 @@ func validateDriverSettings(cfg *core.Config) error {
 				return fmt.Errorf("driver %s: %w", cfg.Drivers[i].Name, err)
 			}
 		}
+		if v, ok := driver.(core.TagAddressValidator); ok {
+			d := &cfg.Drivers[i]
+			for j := range d.Tags {
+				if err := v.ValidateTagAddress(d.Tags[j].Address); err != nil {
+					return fmt.Errorf("driver %s: tag %q: %w", d.Name, d.Tags[j].Name, err)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -489,6 +503,9 @@ func validateDriverSettings(cfg *core.Config) error {
 // validateTransportSettings is the transport twin of validateDriverSettings.
 func validateTransportSettings(cfg *core.Config) error {
 	for i := range cfg.Transports {
+		if err := validateSettingsCredentials("transports", i, cfg.Transports[i].Settings); err != nil {
+			return err
+		}
 		transport, err := core.CreateTransport(cfg.Transports[i])
 		if err != nil {
 			continue // unknown type: validateTransports reports it

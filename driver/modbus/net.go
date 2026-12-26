@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/CoreC-Dev/CoreC/common/util"
 	"github.com/CoreC-Dev/CoreC/core"
 	mb "github.com/simonvetter/modbus"
 )
@@ -16,8 +15,6 @@ import (
 // urlScheme at construction time.
 type ModbusNetDriver struct {
 	modbusBase
-	host      string
-	port      int
 	urlScheme string // "rtuovertcp", "udp", "rtuoverudp"
 }
 
@@ -58,17 +55,7 @@ func (d *ModbusNetDriver) Init(ctx context.Context, config core.DriverConfig) er
 	d.Lock()
 	defer d.Unlock()
 
-	settings := config.Settings
-
-	if host, ok := settings["host"].(string); ok {
-		d.host = host
-	} else {
-		return fmt.Errorf("%s: host is required", d.Type())
-	}
-
-	d.port = util.GetIntSetting(settings, "port", 502)
-
-	if err := d.initCommon(d.Type(), settings, config); err != nil {
+	if err := d.initCommon(d.Type(), config); err != nil {
 		return err
 	}
 

@@ -60,6 +60,12 @@ drivers:
 
 ---
 
+## Modbus 通用寻址
+
+六种 Modbus 驱动均按驱动实例的 `settings.slave-id` 和标签的 `address` 寻址。`slave-id` 只接受 `1`–`247` 的整数，省略时为 `1`；不支持广播写入。网络型驱动的 `port` 只接受 `1`–`65535` 的整数，省略时为 `502`。请使用 YAML 数字（如 `slave-id: 7`），或设为可解析成整数的环境变量（如 `slave-id: ${SLAVE_ID}`）。未解析的引用、字符串、空值、小数或越界值都会导致校验失败，不会改用默认值。
+
+`address` 写在 `tags[]` 下，不是 `settings` 字段。配置预检会检查地址格式和范围，不会连接设备或确认该点实际存在。
+
 ## Modbus TCP (`modbus-tcp`)
 
 Modbus TCP 是工业现场最常见的以太网协议，CoreC 通过 TCP 502 端口与从站通信。

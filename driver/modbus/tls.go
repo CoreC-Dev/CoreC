@@ -8,7 +8,6 @@ import (
 	"log/slog"
 
 	"github.com/CoreC-Dev/CoreC/common/tlsutil"
-	"github.com/CoreC-Dev/CoreC/common/util"
 	"github.com/CoreC-Dev/CoreC/core"
 	mb "github.com/simonvetter/modbus"
 )
@@ -18,8 +17,6 @@ import (
 // certificate/key pair and a CA certificate pool for server validation.
 type ModbusTLSDriver struct {
 	modbusBase
-	host     string
-	port     int
 	certFile string // client certificate PEM file
 	keyFile  string // client private key PEM file
 	caFile   string // CA / server certificate PEM file
@@ -44,15 +41,10 @@ func (d *ModbusTLSDriver) Init(ctx context.Context, config core.DriverConfig) er
 	d.Lock()
 	defer d.Unlock()
 
-	settings := config.Settings
-
-	if host, ok := settings["host"].(string); ok {
-		d.host = host
-	} else {
-		return fmt.Errorf("modbus-tls: host is required")
+	if err := d.initCommon("modbus-tls", config); err != nil {
+		return err
 	}
-
-	d.port = util.GetIntSetting(settings, "port", 502)
+	settings := config.Settings
 
 	// TLS certificate paths (all required for mTLS)
 	if v, ok := settings["cert-file"].(string); ok {
@@ -82,10 +74,6 @@ func (d *ModbusTLSDriver) Init(ctx context.Context, config core.DriverConfig) er
 		return fmt.Errorf("modbus-tls: %w", err)
 	}
 	d.rootCAs = rootCAs
-
-	if err := d.initCommon("modbus-tls", settings, config); err != nil {
-		return err
-	}
 
 	slog.Info("modbus-tls driver initialized",
 		"name", d.Name(),

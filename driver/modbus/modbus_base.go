@@ -88,8 +88,8 @@ type modbusBase struct {
 	// SetMetrics during AddDriver.
 	metrics core.Metrics
 
+	modbusTarget
 	client  *mb.ModbusClient
-	slaveID uint8
 	timeout time.Duration
 
 	maxRetry int
@@ -100,11 +100,29 @@ type modbusBase struct {
 	addrs map[string]addrInfo
 }
 
-// initCommon parses the settings shared by every Modbus transport
-// (slave-id, timeout, retry, reconnect back-off, tag addresses) and
-// populates the corresponding base fields.  It is called from each
-// concrete driver's Init after transport-specific fields have been set.
-func (b *modbusBase) initCommon(driverType string, settings map[string]any, config core.DriverConfig) error {
+// ValidateTagAddress uses the same register mapping as Init.
+func (b *modbusBase) ValidateTagAddress(address string) error {
+	if _, err := parseModbusAddress(address); err != nil {
+		return fmt.Errorf("invalid Modbus address: expected a decimal integer from 0 to 65535")
+	}
+	return nil
+}
+
+// initCommon checks the target before loading transport-specific resources.
+func (b *modbusBase) initCommon(driverType string, config core.DriverConfig) error {
+	settings := config.Settings
+	target, err := parseModbusTarget(driverType, settings)
+	if err != nil {
+		return err
+	}
+	if driverType == "modbus-rtu" {
+		if target.serialDevice == "" {
+			return fmt.Errorf("modbus-rtu: serial-device is required (e.g. /dev/ttyUSB0 or COM3)")
+		}
+	} else if target.host == "" {
+		return fmt.Errorf("%s: host is required", driverType)
+	}
+	b.modbusTarget = target
 	// Set meta (name, type, config, logger default) and parse reconnect settings.
 	b.SetMeta(config.Name, driverType, config)
 	if b.metrics == nil {
@@ -112,7 +130,6 @@ func (b *modbusBase) initCommon(driverType string, settings map[string]any, conf
 	}
 	b.ParseReconnectSettings(settings)
 
-	b.slaveID = uint8(util.GetIntSetting(settings, "slave-id", 1))
 	b.maxRetry = util.GetIntSetting(settings, "retry", 3)
 
 	if timeoutStr, ok := settings["timeout"].(string); ok {

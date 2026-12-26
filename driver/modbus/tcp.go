@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/CoreC-Dev/CoreC/common/util"
 	"github.com/CoreC-Dev/CoreC/core"
 	mb "github.com/simonvetter/modbus"
 )
@@ -13,8 +12,6 @@ import (
 // ModbusTCPDriver implements core.Driver for Modbus TCP protocol.
 type ModbusTCPDriver struct {
 	modbusBase
-	host string
-	port int
 }
 
 // NewModbusTCPDriver creates a new Modbus TCP driver from configuration.
@@ -32,17 +29,7 @@ func (d *ModbusTCPDriver) Init(ctx context.Context, config core.DriverConfig) er
 	d.Lock()
 	defer d.Unlock()
 
-	settings := config.Settings
-
-	if host, ok := settings["host"].(string); ok {
-		d.host = host
-	} else {
-		return fmt.Errorf("modbus-tcp: host is required")
-	}
-
-	d.port = util.GetIntSetting(settings, "port", 502)
-
-	if err := d.initCommon("modbus-tcp", settings, config); err != nil {
+	if err := d.initCommon("modbus-tcp", config); err != nil {
 		return err
 	}
 

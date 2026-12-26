@@ -135,14 +135,17 @@ rules:
 		t.Errorf("expected placeholder to remain in data, got: %s", expanded)
 	}
 
-	// Parse should succeed; the secret will be the literal placeholder
-	// string (which is >8 chars, passing the length check).
-	cfg, err := Parse(expanded)
+	// Parsing without validation retains the reference so validation can
+	// distinguish a missing environment variable from a missing field.
+	cfg, err := ParseNoValidate(expanded)
 	if err != nil {
-		t.Fatalf("Parse failed unexpectedly: %v", err)
+		t.Fatalf("ParseNoValidate failed unexpectedly: %v", err)
 	}
 	if cfg.Global.API.Secret != "${COREC_DEFINITELY_UNSET_VAR}" {
-		t.Errorf("expected literal placeholder, got %q", cfg.Global.API.Secret)
+		t.Fatal("unresolved variable was lost before validation")
+	}
+	if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "COREC_DEFINITELY_UNSET_VAR") {
+		t.Fatalf("Validate must reject a literal API secret placeholder: %v", err)
 	}
 }
 
@@ -346,39 +349,88 @@ rules:
 	}
 }
 
-// Verify that config validation still works correctly after env var
-// expansion — an unset variable leaves the placeholder, which passes
-// validation (it's a long enough string) but is visibly wrong.
-func TestExpandEnvVars_ValidationStillWorks(t *testing.T) {
-	// Don't set the env var, so the placeholder remains.
-	os.Unsetenv("COREC_TEST_MISSING_SECRET")
+func TestCredentialPlaceholderValidation(t *testing.T) {
+	const sensitive = "private-value-do-not-echo"
+	t.Setenv("COREC_TEST_PREFIX", sensitive)
+	t.Setenv("COREC_TEST_EMPTY", "")
+	t.Setenv("COREC_TEST_BLANK", "   ")
+	t.Setenv("COREC_TEST_INDIRECT", "${COREC_NOT_A_SECOND_LOOKUP}")
+	t.Setenv("COREC_TEST_MISSING_SECRET", "")
+	if err := os.Unsetenv("COREC_TEST_MISSING_SECRET"); err != nil {
+		t.Fatal(err)
+	}
+	const api = "global:\n  api:\n    listen: 127.0.0.1:9090\n    secret: "
+	const mqtt = "transports:\n  - name: out\n    type: mqtt\n    settings:\n      "
+	const http = "transports:\n  - name: out\n    type: http\n    settings:\n      "
+	for _, tc := range []struct{ name, data, path, variable string }{
+		{"unset", api + "${COREC_TEST_MISSING_SECRET}", "global.api.secret", "COREC_TEST_MISSING_SECRET"},
+		{"embedded", api + `"${COREC_TEST_PREFIX}-${COREC_TEST_MISSING_SECRET}-suffix"`, "global.api.secret", "COREC_TEST_MISSING_SECRET"},
+		{"empty", api + "${COREC_TEST_PREFIX}${COREC_TEST_EMPTY}", "global.api.secret", "COREC_TEST_EMPTY"},
+		{"blank", api + "${COREC_TEST_BLANK}", "global.api.secret", "COREC_TEST_BLANK"},
+		{"indirect", api + "${COREC_TEST_INDIRECT}", "global.api.secret", "COREC_TEST_INDIRECT"},
+		{"command", mqtt + "command-secret: ${COREC_TEST_EMPTY}", "transports[0].settings.command-secret", "COREC_TEST_EMPTY"},
+		{"forward", mqtt + "command-forward-secret: ${COREC_TEST_EMPTY}", "transports[0].settings.command-forward-secret", "COREC_TEST_EMPTY"},
+		{"webhook", http + "webhook-secret: ${COREC_TEST_EMPTY}", "transports[0].settings.webhook-secret", "COREC_TEST_EMPTY"},
+		{"auth header", http + "headers:\n        Authorization: Bearer ${COREC_TEST_PREFIX}${COREC_TEST_EMPTY}", "transports[0].settings.headers.Authorization", "COREC_TEST_EMPTY"},
+		{"password", `drivers:
+  - name: local
+    type: opcua
+    tags: [{name: counter, address: item, type: uint16}]
+    settings:
+      password: ${COREC_TEST_PREFIX}${COREC_TEST_EMPTY}`, "drivers[0].settings.password", "COREC_TEST_EMPTY"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Parse([]byte(tc.data + "\n"))
+			if cfg != nil || err == nil || !strings.Contains(err.Error(), tc.path) || !strings.Contains(err.Error(), tc.variable) {
+				t.Fatalf("want field %s and variable %s, got %v", tc.path, tc.variable, err)
+			}
+			if strings.Contains(err.Error(), sensitive) || strings.Contains(err.Error(), "suffix") || strings.Contains(err.Error(), "COREC_NOT_A_SECOND_LOOKUP") {
+				t.Fatal("credential value disclosed in validation error")
+			}
+		})
+	}
+}
 
-	data := []byte(`
+func TestCredentialExpansionPreservesTextAndOrdinaryScalarContracts(t *testing.T) {
+	t.Setenv("COREC_NUMERIC_SECRET", "000123456789")
+	t.Setenv("COREC_PASSWORD", "true")
+	t.Setenv("COREC_MISSING_TOPIC", "")
+	if err := os.Unsetenv("COREC_MISSING_TOPIC"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Parse([]byte(`
+# ${COREC_UNSET_COMMENT}
 global:
   api:
-    listen: "0.0.0.0:9090"
-    secret: ${COREC_TEST_MISSING_SECRET}
-drivers:
-  - name: plc
-    type: modbus-tcp
-    settings: { host: 192.168.1.100, port: 502 }
-    tags:
-      - { name: temp, address: "40001", type: float32 }
+    listen: 127.0.0.1:9090
+    secret: ${COREC_NUMERIC_SECRET}
 transports:
-  - name: mqtt1
+  - name: local
     type: mqtt
-rules:
-  - { name: r1, match: ALL, action: forward, target: mqtt1 }
-`)
-	// The literal placeholder is longer than the 8-char minimum, so
-	// validation passes. It remains in the config, making the
-	// misconfiguration visible to operators.
-	cfg, err := Parse(data)
+    settings:
+      password: ${COREC_PASSWORD}
+      topic-template: 'demo/${COREC_MISSING_TOPIC}'
+`))
 	if err != nil {
-		t.Fatalf("Parse failed: %v", err)
+		t.Fatal(err)
 	}
-	if cfg.Global.API.Secret != "${COREC_TEST_MISSING_SECRET}" {
-		t.Errorf("expected literal placeholder, got %q", cfg.Global.API.Secret)
+	settings := cfg.Transports[0].Settings
+	if cfg.Global.API.Secret != "000123456789" || settings["password"] != "true" || settings["topic-template"] != "demo/${COREC_MISSING_TOPIC}" {
+		t.Fatal("credential strings or non-credential placeholder changed")
+	}
+}
+
+func TestYAMLDiagnosticOmitsSecrets(t *testing.T) {
+	const secret = "do-not-print-this-value"
+	t.Setenv("COREC_SECRET", secret)
+	for _, data := range []string{
+		"global:\n  api:\n    secret: ${COREC_SECRET}\n    typoo: 42\n",
+		"global:\n  api:\n    secret: " + secret + "\n    typoo: 42\n",
+		"global:\n  api:\n    secret: " + secret + "\n    listen: [\n# ${IGNORED}\n",
+	} {
+		if _, err := Parse([]byte(data)); err == nil || strings.Contains(err.Error(), secret) {
+			t.Fatal("bad YAML must fail without a source excerpt")
+		}
 	}
 }
 
