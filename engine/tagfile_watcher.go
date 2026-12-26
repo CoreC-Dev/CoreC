@@ -141,19 +141,7 @@ func (r *driverRegistry) reloadDriverTags(config core.DriverConfig) error {
 		}
 	}
 
-	// Install the new driver and refresh its config + tag-group map.
-	r.eng.mu.Lock()
-	r.drivers[config.Name] = driver
-	tagGroups := make(map[string]string, len(config.Tags))
-	for i := range config.Tags {
-		t := config.Tags[i]
-		if t.Group != "" {
-			tagGroups[t.Name] = t.Group
-		}
-	}
-	r.tagGroups[config.Name] = tagGroups
-	r.driverConfigs[config.Name] = config
-	r.eng.mu.Unlock()
+	r.installDriver(driver, config)
 
 	r.scheduleDriverTags(config)
 

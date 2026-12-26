@@ -355,7 +355,7 @@ func TestExecuteWriteLocalDriverFailureRetriesAndDeadLetters(t *testing.T) {
 	fwd := newForwarderTransport("relay-fwd", nil)
 	e.transportMgr.transports["relay-fwd"] = fwd
 
-	cmd := core.WriteCommand{Driver: "opc", Tag: "setpoint", Value: 1.0}
+	cmd := core.WriteCommand{Driver: "opc", Tag: "setpoint", Value: 1.0, Type: core.TypeFloat64}
 	e.writes.executeWriteWithRetry(cmd)
 
 	// 2 write attempts (writeRetryCount+1), never forwarded.
@@ -477,7 +477,7 @@ func TestCommandListenerDispatchesConcurrently(t *testing.T) {
 
 	start := time.Now()
 	for i := range 4 {
-		tr.cmdCh <- core.WriteCommand{Driver: "plc", Tag: "setpoint", Value: float64(i)}
+		tr.cmdCh <- core.WriteCommand{Driver: "plc", Tag: "setpoint", Value: float64(i), Type: core.TypeFloat64}
 	}
 
 	if !testutil.WaitFor(2*time.Second, func() bool { return d.writes() == 4 }) {
@@ -522,7 +522,7 @@ func TestCommandListenerSerialWhenConcurrencyOne(t *testing.T) {
 	})
 
 	for i := range 3 {
-		tr.cmdCh <- core.WriteCommand{Driver: "plc", Tag: "setpoint", Value: float64(i)}
+		tr.cmdCh <- core.WriteCommand{Driver: "plc", Tag: "setpoint", Value: float64(i), Type: core.TypeFloat64}
 	}
 
 	if !testutil.WaitFor(2*time.Second, func() bool { return d.writes() == 3 }) {

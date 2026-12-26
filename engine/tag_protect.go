@@ -22,18 +22,25 @@ import (
 // spelling (config/validate.go), so a typo can never widen permissions
 // silently.
 
-// tagWriteProtectionReason returns a non-empty rejection reason when the
-// named tag is configured read-only. A tag missing from the snapshot is
-// not rejected here: unknown tags stay the driver's "tag not found" case.
-func tagWriteProtectionReason(tags []core.TagConfig, tagName string) string {
+// writableTag returns nil for an unconfigured name. Drivers can address
+// dynamic tags and supply their own per-command not-found refusal.
+func writableTag(tags []core.TagConfig, tagName string) (*core.TagConfig, error) {
+	var tag *core.TagConfig
 	for i := range tags {
 		if tags[i].Name != tagName {
 			continue
 		}
-		if tags[i].Protect == "read-only" {
-			return fmt.Sprintf("tag %q is read-only (protect: read-only)", tagName)
+		if tag != nil {
+			return nil, fmt.Errorf("ambiguous tag %q", tagName)
 		}
-		return ""
+		tag = &tags[i]
+		switch tag.Protect {
+		case "", "read-write", "write-only":
+		case "read-only":
+			return nil, fmt.Errorf("tag %q is read-only (protect: read-only)", tagName)
+		default:
+			return nil, fmt.Errorf("unknown protection for tag %q", tagName)
+		}
 	}
-	return ""
+	return tag, nil
 }

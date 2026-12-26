@@ -61,7 +61,7 @@ func runFailingWrite(t *testing.T, errMsg string, retryCount int) (*erroringDriv
 	drv.err = errMsg
 	e.driverReg.drivers["opc"] = drv
 
-	cmd := core.WriteCommand{Driver: "opc", Tag: "setpoint", Value: 1.0}
+	cmd := core.WriteCommand{Driver: "opc", Tag: "setpoint", Value: 1.0, Type: core.TypeFloat64}
 	e.writes.executeWriteWithRetry(cmd)
 
 	if !testutil.WaitFor(2*time.Second, func() bool {

@@ -224,12 +224,13 @@ topic-template: "factory/{{.Driver}}/{{.Group}}/{{.Tag}}"
 ```json
 {
   "driver": "plc-modbus",
-  "device": "plc-01",
   "tag": "pump_status",
   "value": true,
   "type": "bool"
 }
 ```
+
+命令类型、值和寻址规则与[写入标签值](../api/data.md#写入标签值)一致。内置驱动不按 `device` 选择站点。订阅者还会校验下述签名和时间戳；示例仅展示命令字段。
 
 支持 MQTT 通配符：
 

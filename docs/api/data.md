@@ -36,10 +36,11 @@ GET /tags?tag={substr}
 
 `200 OK`
 
-返回以标签名为键、`DataPoint` 为值的映射：
+返回以标签名为键、`DataPoint` 为值的映射。`GET /tags` 和 `GET /drivers/{name}/tags` 均标记 `complete: false`，不能据此认定某个设备上的同名点不存在或已删除。
 
 ```json
 {
+  "complete": false,
   "tags": {
     "temperature": {
       "driver": "plc1",
@@ -207,7 +208,11 @@ Content-Type: application/json
 
 ## 写入标签值
 
-向指定设备的指定标签写入值。写入指令通过核心 `WriteTag` 方法转发至对应驱动的 `Write` 接口，不阻塞上行采集管道。
+向指定实例内的驱动和标签下发命令。先检查 `GET /drivers` 或 `GET /drivers/{name}` 的连接状态、`can_write` 和 `write_route`，并结合 `/tags/catalog` 的类型及保护设置与 `/tags/snapshot` 的完整点位身份确认目标。驱动可写不等于每个地址都可写；缺少能力信息时不要推断支持写入。
+
+- `driver-tag`：按驱动实例和标签名寻址。内置 Modbus、S7、OPC UA 使用该路由；站号、连接与地址由驱动配置确定。禁止传非空 `device`，也不能将带设备标识或身份冲突的缓存点按标签名写入。
+- `device-tag`：驱动明确支持按设备寻址，必须在该驱动下指定非空 `device`；有缓存的标签须匹配对应设备。
+- `none`：不支持写入。重复的标签配置、只读保护及无法匹配的目标会在驱动调用前被拒绝。
 
 ### 请求
 
@@ -221,43 +226,51 @@ Content-Type: application/json
 ```json
 {
   "driver": "plc1",
-  "device": "192.168.1.10",
+  "request_id": "line-7.241:1",
   "tag": "setpoint",
   "value": 50.0,
-  "type": "float64"
+  "type": "float32"
 }
 ```
 
 | 字段 | 类型 | 必填 | 说明 |
 |:---|:---|:---|:---|
 | `driver` | string | 是 | 目标驱动实例名称 |
-| `device` | string | 否 | 目标设备标识（当前未使用，保留字段） |
+| `device` | string | 条件 | 仅 `device-tag` 路由必填；`driver-tag` 路由省略或传空字符串 |
+| `write_revision` | string | 否 | 确认时从 `GET /drivers` 取得的同一驱动实例标识。驱动重建、重启或点表热更新后失效；不匹配的单条写入返回 `412`，批量写入逐条拒绝不匹配项。必须重新核对，不可自动换用新标识重发 |
+| `request_id` | string | 否 | 客户端关联标签，1–128 个 ASCII 字母、数字或 `._:-`，建议每条命令独立生成。不是服务端身份、来源凭证或幂等键，重复提交可能重复执行 |
 | `tag` | string | 是 | 目标标签名称 |
 | `value` | any | 是 | 待写入的值（默认为**工程值**，见下方 scale 说明） |
 | `type` | string \| int | 是 | 值的数据类型。接受可读字符串（如 `"float32"`，推荐）或整数形式（`10` = float64）。完整映射：`bool=0, int8=1, int16=2, int32=3, int64=4, uint8=5, uint16=6, uint32=7, uint64=8, float32=9, float64=10, string=11, bytes=12` |
 | `raw` | bool | 否 | 默认 `false`。设为 `true` 时跳过 scale/offset 反演，把 `value` 按设备原始值直接编码（用于调试/原始报文下发场景） |
 
 ::: tip 与 scale/offset 的关系（写路径反演）
-读取方向配置了 `scale`/`offset` 的标签，读取上报的是工程值（`原始值 × scale + offset`）。写入时默认接受**工程值**，驱动在编码前自动反演回原始值（`(value - offset) / scale`），保证读写往返一致：UI 显示 1.5（scale=0.01），下发 1.5，设备寄存器收到 150。需要直接写设备原始值的调试场景，传 `"raw": true`。`bool`/`string`/`bytes` 类型不参与变换，原样透传。
+读取为 `原始值 × scale + offset`，写入默认反演为 `(value - offset) / scale`（零比例按 1 处理）。通常 `type` 必须与标签类型相同。向带变换的整型标签写小数工程值时用 `float64`，例如 `uint16`、scale=0.01 时写入 `1.5` 得到原始值 `150`。反演结果必须能按标签类型编码，整型不截断小数、不允许绕回；超出浮点安全整数范围时请核实并按原始类型传精确整数和 `"raw": true`。`bool`/`string`/`bytes` 不参与变换。
 :::
 
 ::: warning 请求体超限
 `POST /write` 与 `POST /write/batch` 超出全局请求体上限时读取请求体失败，返回 `500`（脱敏 `internal server error`）。
 :::
 
-::: warning 省略 `type` 会被 400 拒绝
-`type` 是必填字段：请求体缺失 `"type"` 键时返回 `400 Bad Request` 与错误信息 `"type" is required (one of: bool, int8, …)`。此校验在 API 边界执行。MQTT 命令通道（反向流）不受此校验影响，其载荷契约仍按[传输配置](../config/transports.md#命令认证与防重放)执行。
+::: warning 写命令类型与值
+HTTP 与 [MQTT 命令](../config/transports.md#命令认证与防重放)均要求明确的 `type` 和非空值（不能为 `null`）。整数使用范围内的 JSON 整数，不接受小数、指数或数字字符串；`int64`/`uint64` 直接按原始整数解码，客户端不能精确表示时不要提交。浮点值必须有限且在对应精度范围内；布尔值只接受 `true`、`false`，字符串保留空白，`bytes` 使用标准 Base64 字符串。HTTP 缺失类型、字段重复、值与声明不符或越界返回 `400`，批量中任一命令解码失败则整批不执行。
 :::
 
 ### 响应
 
-#### 写入成功 — `200 OK`
+#### 驱动回执 — `200 OK`
+
+必须检查 `success` 和可选的 `outcome_unknown`。`success: true` 仅表示驱动确认，不代表已回读到相同状态或执行机构已动作；`success: false` 表示未取得成功回执。例如，目标不存在时驱动明确拒绝：
 
 ```json
 {
-  "success": true
+  "success": false,
+  "error": "tag not found: setpoint",
+  "request_id": "line-7.241:1"
 }
 ```
+
+收到 `200` 也可能是 `{"success":false,"outcome_unknown":true,"error":"request timed out"}`。这表示写入可能已经生效，不是明确拒绝。超时、断线或缺少有效回执时结果未知。不要自动重发；先用 `request_id` 核对同一实例的写入历史、目标、时间和命令内容，必要时单独回读。历史未命中不证明未执行。单次写入遇到限速返回 `429` 和 `Retry-After`。
 
 #### 目标不存在或未连接 — `400 Bad Request`
 
@@ -303,8 +316,8 @@ Content-Type: application/json
 | 状态码 | 说明 |
 |:---|:---|
 | `200 OK` | 至少一条成功（含部分失败）；`results` 按请求顺序逐条返回，`succeeded`/`failed` 汇总 |
-| `422 Unprocessable Entity` | 全部失败（请求合法、设备层面全部拒绝）——与 2xx 部分成功区分 |
-| `400 Bad Request` | 空数组、超过 128 条、JSON 非法、或任一元素缺失 `type`（错误信息形如 `writes[N]: "type" is required …`，整批拒绝、不执行任何写入） |
+| `422 Unprocessable Entity` | 所有命令均未取得成功回执（包括目标校验、限速和驱动错误）；查看逐条结果 |
+| `400 Bad Request` | 空数组、超过 128 条、JSON 非法、或任一元素解码失败（错误信息形如 `writes[N]: "type" is required …`，整批拒绝、不执行任何写入） |
 
 **响应示例**：
 
@@ -327,7 +340,9 @@ Content-Type: application/json
 
 | 字段 | 类型 | 说明 |
 |:---|:---|:---|
-| `success` | bool | 写入是否成功 |
+| `success` | bool | 是否取得驱动成功回执 |
+| `outcome_unknown` | bool | 可选。`true` 表示该次写入结果未知，`success` 必为 `false`，批量汇总计入 `failed`。旧服务可能不区分未知与拒绝 |
+| `request_id` | string | 提交时若有该字段，在单条或批量对应项的 `WriteResult` 中原样返回 |
 | `error` | string | 错误信息（仅失败时出现） |
 
 ### 示例
@@ -340,10 +355,9 @@ curl -X POST http://localhost:9090/write \
   -H "Content-Type: application/json" \
   -d '{
     "driver": "plc1",
-    "device": "192.168.1.10",
     "tag": "setpoint",
     "value": 50.0,
-    "type": "float64"
+    "type": "float32"
   }'
 ```
 
@@ -353,7 +367,6 @@ curl -X POST http://localhost:9090/write \
   -H "Content-Type: application/json" \
   -d '{
     "driver": "plc1",
-    "device": "192.168.1.10",
     "tag": "motor_enable",
     "value": true,
     "type": "bool"
@@ -366,7 +379,6 @@ curl -X POST http://localhost:9090/write \
   -H "Content-Type: application/json" \
   -d '{
     "driver": "plc2",
-    "device": "192.168.1.20",
     "tag": "target_speed",
     "value": 3000,
     "type": "int32"
@@ -398,7 +410,12 @@ API POST /write  →  Engine.WriteTag(cmd)  →  Driver.Write([]cmd)  →  设�
 ```http
 GET /write/failed
 GET /write/failed?source=ingress
+GET /write/failed?driver=plc1&tag=setpoint
 ```
+
+`driver` 和 `tag` 都是精确匹配，可组合使用。`count` 为筛选后条数。标准引擎的 `command_retry_count` 表示**当前**反向指令重试配置，不是历史条目的实际尝试次数，也不适用于 HTTP 写入。
+
+手工重发是新的写入，不会移除死信。先复核目标、类型、地址、比例和偏移，再保留原始 `raw`、`value`、`type` 与目标并使用新的 `request_id`；不要复制 `source` 或 `remote`。无法确认目标或单位时不要直接重发。
 
 `?source=` 选择要查询的死信来源（默认 `engine`）：
 
@@ -415,11 +432,12 @@ GET /write/failed?source=ingress
 
 ```json
 {
+  "command_retry_count": 3,
   "failed_writes": [
     {
       "command": {
         "driver": "plc1",
-        "device": "192.168.1.10",
+        "device": "",
         "tag": "setpoint",
         "value": 50.0,
         "type": "float64"
@@ -437,10 +455,10 @@ GET /write/failed?source=ingress
 
 | 字段 | 类型 | 说明 |
 |:---|:---|:---|
-| `command` | object | 原始 `WriteCommand`（driver, device, tag, value, type） |
+| `command` | object | 原始 `WriteCommand`，包括目标、类型、值及可选的 `raw` 和 `request_id` |
 | `error` | string | 最后一次失败的错误信息（入站丢弃为丢弃原因，如 `command channel full at ingress`；传输被移除时为 `transport removed before dispatch`） |
 | `failed_at` | string (RFC 3339) | 进入死信队列的时间 |
-| `attempts` | int | 写入尝试次数：重试耗尽类为 `write-retry-count + 1`，永久性错误类为实际尝试次数；入站丢弃、传输移除前未派发等**从未执行写入**的条目为 `0` |
+| `attempts` | int | 常规命令尝试次数，不等于设备已执行次数。重试耗尽类通常为 `write-retry-count + 1`，永久性错误类为实际尝试次数；限速等待不消耗常规次数。入站丢弃、传输移除前未派发等**从未执行写入**的条目为 `0` |
 | `transport` | string | 仅 `source=ingress` 时出现：丢弃该命令的传输实例名 |
 
 ### 示例
@@ -464,18 +482,20 @@ curl http://localhost:9090/write/failed \
 GET /write/history
 GET /write/history?driver={name}&tag={substr}
 GET /write/history?since={rfc3339}&limit={n}
+GET /write/history?request_id=line-7.241:1
 ```
 
 #### 查询参数
 
 | 参数 | 类型 | 必填 | 说明 |
 |:---|:---|:---|:---|
+| `request_id` | string | 否 | 精确匹配客户端关联标签，不能是空值或多个参数。可能匹配多次尝试或多个请求 |
 | `driver` | string | 否 | 只返回该驱动的写记录（精确匹配） |
 | `tag` | string | 否 | 标签**子串**匹配 |
 | `since` | string (RFC 3339) | 否 | 只返回该时刻**及之后**的记录（如 `2026-10-20T12:00:00Z`；非法值返回 400） |
 | `limit` | int | 否 | 最多返回前 n 条（新→旧截断）；无法解析、负数或不小于结果长度的值被忽略（返回全量） |
 
-参数可组合，过滤在服务端完成。
+参数可组合，过滤在服务端完成。`count` 为返回条数，`total` 为**保留窗口内**筛选后、截断前的条数，`has_more` 表示本次截断遗漏了匹配项。合法 `limit` 会原样返回，`limit=0` 只查计数。标准引擎还返回窗口容量 `capacity` 和是否配置落盘 `persistence_configured`，后者不保证每次写盘成功。
 
 ### 响应
 
@@ -498,8 +518,9 @@ GET /write/history?since={rfc3339}&limit={n}
     {
       "timestamp": "2024-09-08T10:30:00.123456789Z",
       "driver": "plc1",
-      "device": "192.168.1.10",
+      "device": "",
       "tag": "setpoint",
+      "request_id": "line-7.241:1",
       "value": 50.0,
       "type": "float64",
       "success": true,
@@ -509,7 +530,7 @@ GET /write/history?since={rfc3339}&limit={n}
     {
       "timestamp": "2024-09-08T10:29:58.987654321Z",
       "driver": "plc1",
-      "device": "192.168.1.10",
+      "device": "",
       "tag": "motor_enable",
       "value": true,
       "type": "bool",
@@ -518,7 +539,11 @@ GET /write/history?since={rfc3339}&limit={n}
       "source": "command"
     }
   ],
-  "count": 3
+  "count": 3,
+  "total": 3,
+  "has_more": false,
+  "capacity": 1000,
+  "persistence_configured": false
 }
 ```
 
@@ -530,11 +555,13 @@ GET /write/history?since={rfc3339}&limit={n}
 | `driver` | string | 目标驱动实例名称 |
 | `device` | string | 目标设备标识（常为空字符串） |
 | `tag` | string | 目标标签名称 |
-| `value` | any | 实际写入的值 |
+| `value` | any | 本次尝试提交的值，不是回读结果 |
+| `request_id` | string | 可选的客户端关联标签，不保证唯一或可信 |
 | `type` | string | 值的数据类型（`DataType`，按字符串序列化） |
-| `success` | bool | 该次尝试是否成功 |
+| `success` | bool | 该次尝试是否取得驱动成功回执 |
+| `outcome_unknown` | bool | 可选。`true` 表示无法确认该次尝试是否生效；请求 ID 匹配也不能消除这种不确定性 |
 | `error` | string | 失败信息（仅失败时出现） |
-| `source` | string | 写来源：`api`（`POST /write` 直写）、`api-batch`（`POST /write/batch` 批量写，逐条各记一条）或 `command`（反向流指令，即 MQTT/HTTP 命令通道触发的写） |
+| `source` | string | 写来源：`api`（`POST /write`，包括客户端逐条调用）、`api-batch`（`POST /write/batch` 逐项记账）或 `command`（传输命令通道，如 MQTT） |
 | `remote` | string | `source=api` / `api-batch` 时为调用方网络地址（`r.RemoteAddr`）；命令通道不提供可信对端地址，此字段为空时省略 |
 | `raw` | bool | `true` 表示该写跳过了 scale/offset 反演（记录的 `value` 即设备原始值）；默认省略（`value` 为工程值） |
 
@@ -543,7 +570,7 @@ GET /write/history?since={rfc3339}&limit={n}
 :::
 
 ::: warning 历史边界
-审计历史默认为内存环形缓冲（上限 1000 条，超出驱逐最旧条目）：跨配置 reload 存活，**进程重启后清空**。配置 `global.engine.write-audit-path` 后逐条追加 JSONL 落盘，并在重启时回放最近记录。
+审计历史默认为有界内存缓冲，**进程重启或引擎重新启动可能清空历史**。配置 `global.engine.write-audit-path` 后逐条追加 JSONL 落盘，并在启动时回放最近记录。
 :::
 
 ### 引擎不支持时 — `501 Not Implemented`

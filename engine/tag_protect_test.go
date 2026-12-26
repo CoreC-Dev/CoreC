@@ -154,7 +154,11 @@ func TestTagWriteProtectionReason(t *testing.T) {
 		{"wo", ""},     // write-only is about reads, not writes
 		{"absent", ""}, // unknown tag keeps the driver's own error
 	} {
-		got := tagWriteProtectionReason(tags, tc.tag)
+		_, err := writableTag(tags, tc.tag)
+		got := ""
+		if err != nil {
+			got = err.Error()
+		}
 		if tc.want == "" {
 			if got != "" {
 				t.Errorf("%s: expected no rejection, got %q", tc.tag, got)

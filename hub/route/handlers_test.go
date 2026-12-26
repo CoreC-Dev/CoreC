@@ -330,6 +330,7 @@ func TestWriteTag(t *testing.T) {
 		Driver: "plc1",
 		Tag:    "temp",
 		Value:  50,
+		Type:   core.TypeInt32,
 	})
 	req, _ := http.NewRequest("POST", ts.URL+"/write", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -354,7 +355,7 @@ func TestWriteTagError(t *testing.T) {
 	ts := newTestServer("", eng)
 	defer ts.Close()
 
-	body, _ := json.Marshal(core.WriteCommand{Driver: "plc1", Tag: "temp", Value: 50})
+	body, _ := json.Marshal(core.WriteCommand{Driver: "plc1", Tag: "temp", Value: 50, Type: core.TypeInt32})
 	req, _ := http.NewRequest("POST", ts.URL+"/write", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := ts.Client().Do(req)

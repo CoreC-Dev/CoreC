@@ -33,5 +33,5 @@ func getDriverTags(w http.ResponseWriter, r *http.Request) {
 	var da core.DataAccessor = e
 	var sp core.StatsProvider = e
 	tags := annotateStaleness(da.LatestValues(name), sp.StaleThreshold())
-	render(w, r, http.StatusOK, map[string]any{"tags": tags})
+	render(w, r, http.StatusOK, map[string]any{"tags": tags, "complete": false})
 }

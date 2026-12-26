@@ -104,6 +104,17 @@ type WriteAuditor interface {
 	WriteHistory() []WriteAuditEntry
 }
 
+// WriteHistoryRetentionProvider supplies optional retention details for the
+// local history window. A configured store is not a durability guarantee.
+type WriteHistoryRetentionProvider interface {
+	WriteHistoryRetention() (capacity int, persistenceConfigured bool)
+}
+
+// CommandRetryProvider reports the retry budget for transport commands.
+type CommandRetryProvider interface {
+	CommandRetryCount() int
+}
+
 // EventSubscriber covers real-time data subscriptions and alert handlers.
 type EventSubscriber interface {
 	Subscribe(filter string) (<-chan DataPoint, func())

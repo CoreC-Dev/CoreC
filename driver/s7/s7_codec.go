@@ -84,10 +84,17 @@ func encodeS7Value(v any, addr s7Address, dt core.DataType, h *gos7.Helper) ([]b
 	if requiredSize > 0 && addr.size < requiredSize {
 		return nil, fmt.Errorf("s7: address buffer too small for write type %s: have %d bytes, need %d", dt, addr.size, requiredSize)
 	}
+	if addr.isBit && dt != core.TypeBool {
+		return nil, fmt.Errorf("s7: bit address requires bool")
+	}
 	buf := make([]byte, addr.size)
 	switch dt {
 	case core.TypeBool:
-		if b, ok := v.(bool); ok && b {
+		b, ok := v.(bool)
+		if !ok {
+			return nil, fmt.Errorf("s7: expected bool value")
+		}
+		if b {
 			buf[0] = 1
 		}
 	case core.TypeUint8, core.TypeInt8:
@@ -106,6 +113,9 @@ func encodeS7Value(v any, addr s7Address, dt core.DataType, h *gos7.Helper) ([]b
 		b, ok := v.([]byte)
 		if !ok {
 			return nil, fmt.Errorf("s7: bytes write requires []byte value, got %T", v)
+		}
+		if len(b) != len(buf) {
+			return nil, fmt.Errorf("s7: bytes value must contain exactly %d bytes", len(buf))
 		}
 		copy(buf, b)
 	case core.TypeString:

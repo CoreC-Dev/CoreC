@@ -4,6 +4,7 @@ package s7
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -232,7 +233,8 @@ func (d *S7Driver) Write(ctx context.Context, commands []core.WriteCommand) ([]c
 	}
 
 	results := make([]core.WriteResult, len(commands))
-	for i, cmd := range commands {
+	for i := range commands {
+		cmd := commands[i]
 		d.RLock()
 		addr, ok := d.addrs[cmd.Tag]
 		cfg := d.tags[cmd.Tag]
@@ -252,10 +254,12 @@ func (d *S7Driver) Write(ctx context.Context, commands []core.WriteCommand) ([]c
 		// an un-inverted write lands off by the scale factor).
 		cmd.Value = driverbase.WriteValueForTag(cmd, cfg)
 
-		err := d.writeAddress(client, addr, cmd)
+		dispatched, err := d.writeAddress(client, addr, cmd)
 		if err != nil {
 			d.RecordError()
-			results[i] = core.WriteResult{Success: false, Error: err.Error()}
+			var refusal *gos7.S7Error
+			unknown := dispatched && (!errors.As(err, &refusal) || util.IsConnectionError(err))
+			results[i] = core.WriteResult{Error: err.Error(), OutcomeUnknown: unknown}
 			slog.Error("s7 write failed", "tag", cmd.Tag, "error", err)
 			// Connection-class write failures tear the connection down
 			// for reconnection, mirroring the Read path. The
@@ -272,10 +276,10 @@ func (d *S7Driver) Write(ctx context.Context, commands []core.WriteCommand) ([]c
 	return results, nil
 }
 
-func (d *S7Driver) writeAddress(client gos7.Client, addr s7Address, cmd core.WriteCommand) error {
+func (d *S7Driver) writeAddress(client gos7.Client, addr s7Address, cmd core.WriteCommand) (dispatched bool, err error) {
 	buf, err := encodeS7Value(cmd.Value, addr, cmd.Type, &d.helper)
 	if err != nil {
-		return fmt.Errorf("s7 encode %s: %w", cmd.Tag, err)
+		return false, fmt.Errorf("s7 encode %s: %w", cmd.Tag, err)
 	}
 
 	// If writing a single bit, we must read-modify-write the containing byte.
@@ -301,14 +305,10 @@ func (d *S7Driver) writeAddress(client gos7.Client, addr s7Address, cmd core.Wri
 			err = client.AGReadAB(addr.start, 1, currentByte)
 		}
 		if err != nil {
-			return fmt.Errorf("failed to read before bit-write: %w", err)
+			return false, fmt.Errorf("failed to read before bit-write: %w", err)
 		}
 
-		valBool := false
-		if b, ok := cmd.Value.(bool); ok {
-			valBool = b
-		}
-		buf = []byte{d.helper.SetBoolAt(currentByte[0], addr.bit, valBool)}
+		buf = []byte{d.helper.SetBoolAt(currentByte[0], addr.bit, buf[0] != 0)}
 	}
 
 	switch addr.area {
@@ -322,7 +322,7 @@ func (d *S7Driver) writeAddress(client gos7.Client, addr s7Address, cmd core.Wri
 		err = client.AGWriteAB(addr.start, len(buf), buf)
 	}
 
-	return err
+	return true, err
 }
 
 func (d *S7Driver) Subscribe(ctx context.Context, tags []string) (<-chan core.DataPoint, error) {

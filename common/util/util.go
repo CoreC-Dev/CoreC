@@ -218,6 +218,10 @@ func ToUint16(v any) uint16 {
 		return uint16(val)
 	case int:
 		return uint16(val)
+	case int8:
+		return uint16(val)
+	case uint8:
+		return uint16(val)
 	case int16:
 		return uint16(val)
 	case uint16:

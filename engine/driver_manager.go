@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"crypto/rand"
 	"fmt"
 	"log/slog"
 	"time"
@@ -29,7 +30,8 @@ type metricsInjector interface {
 // CoreCEngine keeps thin forwarders to this role so the
 // core.DriverManager method set is unchanged.
 type driverRegistry struct {
-	drivers map[string]core.Driver
+	drivers        map[string]core.Driver
+	writeRevisions map[string]string
 
 	// driverConfigs stores the last-applied DriverConfig per driver name,
 	// so tag-file watchers can rebuild the config with updated tags.
@@ -100,11 +102,17 @@ func (r *driverRegistry) AddDriver(config core.DriverConfig) error {
 		}
 	}
 
-	r.eng.mu.Lock()
-	r.drivers[config.Name] = driver
+	r.installDriver(driver, config)
+	r.scheduleDriverTags(config)
+	r.startTagFileWatcher(config)
+	slog.Info("driver added", "name", config.Name, "type", config.Type, "tags", len(config.Tags))
+	return nil
+}
 
-	// Build tag -> group map for DataPoint.Group enrichment in onDriverData.
-	// Only tags that declare a group are stored, keeping the map small.
+// installDriver publishes the instance, its revision and its encoding rules
+// together, including for a tags-file rebuild with an unchanged driver name.
+func (r *driverRegistry) installDriver(driver core.Driver, config core.DriverConfig) {
+	revision := rand.Text()
 	tagGroups := make(map[string]string, len(config.Tags))
 	for i := range config.Tags {
 		t := config.Tags[i]
@@ -112,19 +120,12 @@ func (r *driverRegistry) AddDriver(config core.DriverConfig) error {
 			tagGroups[t.Name] = t.Group
 		}
 	}
-	r.tagGroups[config.Name] = tagGroups
-	r.eng.mu.Unlock()
-
-	r.scheduleDriverTags(config)
-
 	r.eng.mu.Lock()
+	r.drivers[config.Name] = driver
+	r.writeRevisions[config.Name] = revision
+	r.tagGroups[config.Name] = tagGroups
 	r.driverConfigs[config.Name] = config
 	r.eng.mu.Unlock()
-
-	r.startTagFileWatcher(config)
-
-	slog.Info("driver added", "name", config.Name, "type", config.Type, "tags", len(config.Tags))
-	return nil
 }
 
 func (r *driverRegistry) RemoveDriver(name string) error {
@@ -141,6 +142,7 @@ func (r *driverRegistry) RemoveDriver(name string) error {
 	delete(r.drivers, name)
 	delete(r.tagGroups, name)
 	delete(r.driverConfigs, name)
+	delete(r.writeRevisions, name)
 	r.eng.mu.Unlock()
 
 	r.eng.writes.pacer.forget(name)
@@ -167,8 +169,12 @@ func (r *driverRegistry) ListDrivers() []core.DriverStatus {
 	r.eng.mu.RLock()
 	defer r.eng.mu.RUnlock()
 	result := make([]core.DriverStatus, 0, len(r.drivers))
-	for _, d := range r.drivers {
-		result = append(result, d.Status())
+	for name, d := range r.drivers {
+		status := d.Status()
+		status.WriteRevision = r.writeRevisions[name]
+		status.WriteRoute = d.Capabilities().EffectiveWriteRoute()
+		status.CanWrite = status.WriteRoute != core.WriteRouteNone
+		result = append(result, status)
 	}
 	return result
 }

@@ -17,6 +17,12 @@ var ErrSubscribeNotSupported = errors.New("subscribe not supported by this drive
 // reason intact only after pacing retries are exhausted.
 var ErrWritePaced = errors.New("write paced")
 
+// ErrInvalidWrite indicates a command rejected before driver dispatch.
+var ErrInvalidWrite = errors.New("invalid write command")
+
+// ErrWriteRouteChanged means the reviewed driver is no longer installed.
+var ErrWriteRouteChanged = errors.New("write route changed; review the target again")
+
 // Driver defines the southbound driver interface for industrial protocol communication.
 type Driver interface {
 	// Lifecycle
@@ -116,8 +122,21 @@ type DriverStatus struct {
 	// Endpoint is a compact connection target (host:port, serial device,
 	// OPC endpoint, ...) so UIs can render topology/connection summaries
 	// from status alone instead of parsing raw YAML.
-	Endpoint string `json:"endpoint,omitempty"`
+	Endpoint   string     `json:"endpoint,omitempty"`
+	CanWrite   bool       `json:"can_write"`
+	WriteRoute WriteRoute `json:"write_route,omitempty"`
+	// WriteRevision identifies one installed driver, not its credentials or endpoint.
+	WriteRevision string `json:"write_revision,omitempty"`
 }
+
+// WriteRoute describes which command fields the driver actually addresses.
+type WriteRoute string
+
+const (
+	WriteRouteNone      WriteRoute = "none"
+	WriteRouteDriverTag WriteRoute = "driver-tag"
+	WriteRouteDeviceTag WriteRoute = "device-tag"
+)
 
 // DriverCapabilities declares what a driver supports.
 type DriverCapabilities struct {
@@ -130,4 +149,20 @@ type DriverCapabilities struct {
 	// request. Each driver's Read enforces its own limit; engine and hub do
 	// not consume the reported value.
 	MaxBatchSize int `json:"max_batch_size"`
+	// An empty route on a writable driver means driver+tag. Device-aware
+	// drivers must opt in and enforce the supplied device in Write.
+	WriteRoute WriteRoute `json:"write_route,omitempty"`
+}
+
+// EffectiveWriteRoute fails closed for unsupported or unknown routes.
+func (c DriverCapabilities) EffectiveWriteRoute() WriteRoute {
+	if c.CanWrite {
+		switch c.WriteRoute {
+		case "", WriteRouteDriverTag:
+			return WriteRouteDriverTag
+		case WriteRouteDeviceTag:
+			return WriteRouteDeviceTag
+		}
+	}
+	return WriteRouteNone
 }

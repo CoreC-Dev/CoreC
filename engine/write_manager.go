@@ -82,8 +82,9 @@ const writeAuditCapacity = 1000
 // attempt. Both bounds keep a very long interval from pinning a listener
 // slot indefinitely.
 const (
-	maxPacingRetries = 3
-	maxPacingWait    = 10 * time.Second
+	defaultWriteRetryCount = 3
+	maxPacingRetries       = 3
+	maxPacingWait          = 10 * time.Second
 )
 
 // Compile-time guard: the engine satisfies the optional write-audit
@@ -93,22 +94,26 @@ var _ core.WriteAuditor = (*CoreCEngine)(nil)
 func (w *writeManager) WriteTag(ctx context.Context, cmd core.WriteCommand) (*core.WriteResult, error) {
 	w.eng.mu.RLock()
 	d, ok := w.eng.driverReg.drivers[cmd.Driver]
-	dc, hasConfig := w.eng.driverReg.driverConfigs[cmd.Driver]
+	dc := w.eng.driverReg.driverConfigs[cmd.Driver]
+	revision := w.eng.driverReg.writeRevisions[cmd.Driver]
+	cache := w.eng.processing.cache
 	w.eng.mu.RUnlock()
+	if cmd.WriteRevision != "" && (!ok || cmd.WriteRevision != revision) {
+		err := fmt.Errorf("%w: %w", core.ErrInvalidWrite, core.ErrWriteRouteChanged)
+		w.recordWriteAudit(cmd, core.WriteResult{Error: err.Error()})
+		return nil, err
+	}
 	if !ok {
 		err := fmt.Errorf("driver not found: %s", cmd.Driver)
-		w.recordWriteAudit(cmd, false, err.Error())
+		w.recordWriteAudit(cmd, core.WriteResult{Error: err.Error()})
 		return nil, err
 	}
 
-	// Configuration-level write protection: WriteTag is the single write
-	// choke point (API single write, batch write, MQTT command channel),
-	// so the tag's `protect` is enforced here for every driver.
-	if hasConfig {
-		if reason := tagWriteProtectionReason(dc.Tags, cmd.Tag); reason != "" {
-			w.recordWriteAudit(cmd, false, reason)
-			return nil, fmt.Errorf("%s", reason)
-		}
+	deviceCmd, err := prepareDriverWrite(cmd, d.Capabilities(), dc.Tags, cache)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", core.ErrInvalidWrite, err)
+		w.recordWriteAudit(cmd, core.WriteResult{Error: err.Error()})
+		return nil, err
 	}
 
 	// Per-driver write pacing (engine.write-min-interval) at the same
@@ -118,46 +123,58 @@ func (w *writeManager) WriteTag(ctx context.Context, cmd core.WriteCommand) (*co
 	// waits out the window and retries, dead-lettering only after pacing
 	// retries are exhausted).
 	if err := w.pacer.check(cmd.Driver); err != nil {
-		w.recordWriteAudit(cmd, false, err.Error())
+		w.recordWriteAudit(cmd, core.WriteResult{Error: err.Error()})
 		return nil, err
 	}
 
-	results, err := d.Write(ctx, []core.WriteCommand{cmd})
+	results, err := d.Write(ctx, []core.WriteCommand{deviceCmd})
+	if err == nil {
+		switch {
+		case len(results) == 0:
+			err = errors.New("no result returned")
+		case len(results) != 1 || (results[0].Success && (results[0].OutcomeUnknown || results[0].Error != "")):
+			err = errors.New("invalid write acknowledgement")
+		}
+	}
 	if err != nil {
-		w.recordWriteAudit(cmd, false, err.Error())
-		return nil, err
+		// The built-in drivers refuse disconnected writes before touching the device.
+		if errors.Is(err, core.ErrInvalidWrite) || errors.Is(err, core.ErrWritePaced) || err.Error() == fmt.Sprintf("driver %s is not connected", cmd.Driver) {
+			w.recordWriteAudit(cmd, core.WriteResult{Error: err.Error()})
+			return nil, err
+		}
+		res := core.WriteResult{OutcomeUnknown: true, Error: err.Error(), RequestID: cmd.RequestID}
+		w.recordWriteAudit(cmd, res)
+		return &res, err
 	}
-	if len(results) == 0 {
-		err := fmt.Errorf("no result returned")
-		w.recordWriteAudit(cmd, false, err.Error())
-		return nil, err
-	}
-	res := &results[0]
-	w.recordWriteAudit(cmd, res.Success, res.Error)
+	res := results[0]
+	res.RequestID = cmd.RequestID
+	w.recordWriteAudit(cmd, res)
 	// Only a write the device accepted advances its pacing clock (record).
 	if res.Success {
 		w.pacer.record(cmd.Driver)
 	}
-	return res, nil
+	return &res, nil
 }
 
 // recordWriteAudit appends an entry to the bounded write audit history,
 // evicting the oldest entry when the buffer is full. Every WriteTag
 // attempt is recorded — success and failure alike — so the audit trail is
 // a complete (bounded) record of writes, not just a failure list.
-func (w *writeManager) recordWriteAudit(cmd core.WriteCommand, success bool, errMsg string) {
+func (w *writeManager) recordWriteAudit(cmd core.WriteCommand, res core.WriteResult) {
 	entry := core.WriteAuditEntry{
-		Timestamp: time.Now(),
-		Driver:    cmd.Driver,
-		Device:    cmd.Device,
-		Tag:       cmd.Tag,
-		Value:     cmd.Value,
-		Type:      cmd.Type,
-		Success:   success,
-		Error:     errMsg,
-		Source:    cmd.Source,
-		Remote:    cmd.Remote,
-		Raw:       cmd.Raw,
+		Timestamp:      time.Now(),
+		Driver:         cmd.Driver,
+		Device:         cmd.Device,
+		Tag:            cmd.Tag,
+		Value:          cmd.Value,
+		Type:           cmd.Type,
+		Success:        res.Success,
+		OutcomeUnknown: res.OutcomeUnknown,
+		Error:          res.Error,
+		Source:         cmd.Source,
+		Remote:         cmd.Remote,
+		Raw:            cmd.Raw,
+		RequestID:      cmd.RequestID,
 	}
 	w.writeAudits.record(entry)
 }
@@ -203,6 +220,7 @@ func (w *writeManager) startCommandListener(t core.Transport, tCtx context.Conte
 				// client may have embedded in the payload so the write
 				// audit history cannot be mislabeled by external input.
 				cmd.Source = "command"
+				cmd.Remote = ""
 				// Acquire a concurrency slot before dispatching. When the
 				// pool is full this blocks, applying backpressure to the
 				// transport's command channel (which overflows to the
@@ -245,6 +263,7 @@ func (w *writeManager) deadLetterStrandedCommands(ch <-chan core.WriteCommand, h
 	stranded := 0
 	deadLetter := func(cmd core.WriteCommand) {
 		cmd.Source = "command"
+		cmd.Remote = ""
 		w.addDeadLetter(core.DeadLetterEntry{
 			Command:  cmd,
 			Error:    "transport removed before dispatch",
@@ -361,8 +380,9 @@ func (w *writeManager) executeWriteWithRetry(cmd core.WriteCommand) {
 		return
 	}
 
-	maxAttempts := w.writeRetryCount + 1
+	maxAttempts := w.eng.CommandRetryCount() + 1
 	var lastErr string
+	attempts := 0
 	pacedRetries := 0
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
@@ -409,10 +429,11 @@ func (w *writeManager) executeWriteWithRetry(cmd core.WriteCommand) {
 			continue
 		}
 
+		attempts = attempt + 1
 		// Configuration-class failures (unknown tag, read-only target,
 		// type mismatch) can never succeed on retry: dead-letter the
 		// command immediately.
-		if isPermanentWriteError(lastErr) {
+		if errors.Is(err, core.ErrInvalidWrite) || isPermanentWriteError(lastErr) {
 			slog.Error("command write failed permanently, added to dead letter queue",
 				"driver", cmd.Driver, "tag", cmd.Tag, "error", lastErr)
 			w.addDeadLetter(core.DeadLetterEntry{
@@ -452,12 +473,12 @@ func (w *writeManager) executeWriteWithRetry(cmd core.WriteCommand) {
 
 	// All retries exhausted — add to dead letter queue.
 	slog.Error("command write failed after retries, added to dead letter queue",
-		"driver", cmd.Driver, "tag", cmd.Tag, "attempts", maxAttempts, "error", lastErr)
+		"driver", cmd.Driver, "tag", cmd.Tag, "attempts", attempts, "error", lastErr)
 	w.addDeadLetter(core.DeadLetterEntry{
 		Command:  cmd,
 		Error:    lastErr,
 		FailedAt: time.Now(),
-		Attempts: maxAttempts,
+		Attempts: attempts,
 	})
 }
 
@@ -501,6 +522,26 @@ func (e *CoreCEngine) WriteHistory() []core.WriteAuditEntry {
 	return e.writes.WriteHistory()
 }
 
+func (t *writeAuditTrail) retention() (capacity int, persistenceConfigured bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return writeAuditCapacity, t.store != nil
+}
+
+func (w *writeManager) commandRetryCount() int {
+	w.eng.mu.RLock()
+	defer w.eng.mu.RUnlock()
+	return w.writeRetryCount
+}
+
+func (e *CoreCEngine) WriteHistoryRetention() (capacity int, persistenceConfigured bool) {
+	return e.writes.writeAudits.retention()
+}
+
+func (e *CoreCEngine) CommandRetryCount() int {
+	return e.writes.commandRetryCount()
+}
+
 func (e *CoreCEngine) DeadLetterEntries() []core.DeadLetterEntry {
 	return e.writes.DeadLetterEntries()
 }
@@ -509,9 +550,12 @@ func (e *CoreCEngine) DeadLetterEntries() []core.DeadLetterEntry {
 // dead-letter persistence, opened early so the runtime start can replay.
 // A failed open is start-blocking.
 func (w *writeManager) applyConfig(cfg *core.EngineConfig) error {
+	w.eng.mu.Lock()
+	w.writeRetryCount = defaultWriteRetryCount
 	if cfg.WriteRetryCount > 0 {
 		w.writeRetryCount = cfg.WriteRetryCount
 	}
+	w.eng.mu.Unlock()
 	if cfg.CommandConcurrency > 0 {
 		w.commandConcurrency = cfg.CommandConcurrency
 	}

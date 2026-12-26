@@ -90,6 +90,33 @@ func (c *LatestCache) Update(point core.DataPoint) {
 	dc.mu.Unlock()
 }
 
+// matchesWriteTarget checks all cached identities, not just the latest
+// point selected by the name-only view. A never-read tag may be write-only.
+func (c *LatestCache) matchesWriteTarget(driver, device, tag string) bool {
+	if c == nil {
+		return true
+	}
+	shard := &c.shards[cacheShardIdx(driver)]
+	shard.mu.RLock()
+	dc := shard.drivers[driver]
+	shard.mu.RUnlock()
+	if dc == nil {
+		return true
+	}
+	dc.mu.RLock()
+	defer dc.mu.RUnlock()
+	point, ok := dc.values[tag]
+	if !ok {
+		return true
+	}
+	others := dc.otherDevices[tag]
+	if device == "" {
+		return point.Device == "" && len(others) == 0
+	}
+	_, found := others[device]
+	return point.Device == device || found
+}
+
 // Get retrieves the latest value for a specific driver and tag.
 func (c *LatestCache) Get(driver, tag string) (core.DataPoint, bool) {
 	idx := cacheShardIdx(driver)

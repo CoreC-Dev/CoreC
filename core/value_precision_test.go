@@ -121,7 +121,7 @@ func TestWriteCommandValuePrecisionRoundTrip(t *testing.T) {
 		{"uint64 maximum", `{"driver":"d","tag":"t","value":18446744073709551615,"type":"uint64"}`, uint64(math.MaxUint64)},
 		{"legacy integer type form", `{"driver":"d","tag":"t","value":9007199254740993,"type":4}`, int64(9007199254740993)}, // 4 = int64 iota
 		{"float32 declared", `{"driver":"d","tag":"t","value":23.5,"type":"float32"}`, float32(23.5)},
-		{"absent type keeps float64", `{"driver":"d","tag":"t","value":9007199254740993}`, float64(9007199254740992)},
+		{"legacy bool type code", `{"driver":"d","tag":"t","value":false,"type":0}`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

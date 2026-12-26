@@ -1,11 +1,18 @@
 package core
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"math"
+	"regexp"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 )
 
-// decodeValueByType reconstructs a DataPoint/WriteCommand value from its
+// decodeValueByType reconstructs a DataPoint value from its
 // raw JSON token using the declared DataType, restoring the exact Go type
 // the driver originally produced: encoding/json decodes every JSON number
 // into float64 when the target is `any`, silently rounding integers above
@@ -196,20 +203,223 @@ type WriteCommand struct {
 	// Use Raw=true for commissioning flows that speak the device's own
 	// units. Omitted when false.
 	Raw bool `json:"raw,omitempty"`
+
+	// RequestID is an optional client correlation label, not an identity
+	// or an idempotency key. Multiple attempts may share the same label.
+	RequestID string `json:"request_id,omitempty"`
+
+	// WriteRevision pins an approved write to one installed driver instance.
+	WriteRevision string `json:"write_revision,omitempty"`
 }
 
-// UnmarshalJSON decodes a WriteCommand and then rebuilds Value with the
-// exact Go type its Type names, so 64-bit write commands survive the
-// JSON decode bit-exactly (see decodeValueByType).
+var writeRequestID = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
+// ValidWriteRequestID checks a supplied client label, not its uniqueness.
+func ValidWriteRequestID(id string) bool { return writeRequestID.MatchString(id) }
+
+// UnmarshalJSON decodes into the declared width directly. Unlike telemetry,
+// commands never fall back to a different type or a rounded float64.
 func (cmd *WriteCommand) UnmarshalJSON(data []byte) error {
-	type writeCommandFields WriteCommand // alias: same fields, no inherited methods
-	var fields writeCommandFields
-	if err := json.Unmarshal(data, &fields); err != nil {
+	var c WriteCommand
+	var value json.RawMessage
+	fields := map[string]any{
+		"driver": &c.Driver, "device": &c.Device, "tag": &c.Tag,
+		"type": &c.Type, "value": &value, "raw": &c.Raw, "request_id": &c.RequestID,
+		"write_revision": &c.WriteRevision,
+	}
+	if err := decodeCommandFields(data, fields); err != nil {
 		return err
 	}
-	raw := probeRawValue(data)
-	v := decodeValueByType(raw, fields.Type)
-	*cmd = WriteCommand(fields)
-	cmd.Value = v
+	if fields["type"] != nil {
+		return fmt.Errorf(`"type" is required (one of: %s)`, validDataTypeNames())
+	}
+	if strings.TrimSpace(c.Driver) == "" || strings.TrimSpace(c.Tag) == "" {
+		return fmt.Errorf("driver and tag are required")
+	}
+	if fields["write_revision"] == nil && !writeRequestID.MatchString(c.WriteRevision) {
+		return fmt.Errorf("invalid write_revision")
+	}
+	if fields["request_id"] == nil && !ValidWriteRequestID(c.RequestID) {
+		return fmt.Errorf("invalid request_id: expected 1-128 ASCII letters, digits or ._:-")
+	}
+	var err error
+	c.Value, err = decodeCommandValue(value, c.Type)
+	if err != nil {
+		return err
+	}
+	*cmd = c
 	return nil
+}
+
+// A consumed field is marked nil. Reject duplicate selectors and case
+// aliases instead of encoding/json's last-key-wins interpretation. Envelope
+// metadata (including MQTT signatures) does not supply audit provenance.
+func decodeCommandFields(data []byte, fields map[string]any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if start, err := dec.Token(); err != nil || start != json.Delim('{') || !utf8.Valid(data) {
+		return fmt.Errorf("write command must be a JSON object encoded in UTF-8")
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		name := key.(string)
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return err
+		}
+		dest, ok := fields[name]
+		if !ok {
+			if _, alias := fields[strings.ToLower(name)]; alias {
+				return fmt.Errorf("invalid write field %q", name)
+			}
+			continue
+		}
+		if dest == nil || string(raw) == "null" {
+			return fmt.Errorf("duplicate or null write field %q", name)
+		}
+		if !validCommandEscapes(raw) {
+			return fmt.Errorf("invalid Unicode escape pair in %s", name)
+		}
+		if err := json.Unmarshal(raw, dest); err != nil {
+			return fmt.Errorf("invalid %s: %w", name, err)
+		}
+		fields[name] = nil
+	}
+	_, err := dec.Token()
+	return err
+}
+
+// encoding/json silently substitutes U+FFFD for an unpaired surrogate.
+// The decoder already verified escape syntax; prevent a changed target or value.
+func validCommandEscapes(raw []byte) bool {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		i++
+		if raw[i] != 'u' {
+			continue
+		}
+		code, _ := strconv.ParseUint(string(raw[i+1:i+5]), 16, 16)
+		i += 4
+		if code < 0xd800 || code > 0xdfff {
+			continue
+		}
+		if code >= 0xdc00 || i+6 >= len(raw) || raw[i+1] != '\\' || raw[i+2] != 'u' {
+			return false
+		}
+		low, _ := strconv.ParseUint(string(raw[i+3:i+7]), 16, 16)
+		if low < 0xdc00 || low > 0xdfff {
+			return false
+		}
+		i += 6
+	}
+	return true
+}
+
+// CheckedWriteValue checks Go callers and device-side transform results
+// against the same scalar ranges as commands received over JSON. In
+// particular strings and byte slices are not interchangeable Go values.
+func (dt DataType) CheckedWriteValue(value any) (any, error) {
+	switch v := value.(type) {
+	case bool:
+		if dt == TypeBool {
+			return v, nil
+		}
+	case string:
+		if dt == TypeString && utf8.ValidString(v) {
+			return v, nil
+		}
+	case []byte:
+		if dt == TypeBytes && v != nil {
+			return bytes.Clone(v), nil
+		}
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, json.Number:
+		if dt >= TypeInt8 && dt <= TypeFloat64 && v != json.Number("") {
+			if dt <= TypeUint64 && unsafeIntegerFloat(v) {
+				return nil, fmt.Errorf("unsafe floating point input for %s", dt)
+			}
+			raw, err := json.Marshal(v)
+			if err == nil {
+				return decodeCommandValue(raw, dt)
+			}
+		}
+	}
+	return nil, fmt.Errorf("invalid value for write type %s", dt)
+}
+
+func unsafeIntegerFloat(value any) bool {
+	switch v := value.(type) {
+	case float64:
+		return math.Abs(v) >= 1<<53
+	case float32:
+		return math.Abs(float64(v)) >= 1<<24
+	}
+	return false
+}
+
+func decodeCommandValue(raw json.RawMessage, dt DataType) (any, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, fmt.Errorf(`"value" is required`)
+	}
+	switch dt {
+	case TypeBool:
+		return commandScalar[bool](raw, dt)
+	case TypeInt8:
+		return commandScalar[int8](raw, dt)
+	case TypeInt16:
+		return commandScalar[int16](raw, dt)
+	case TypeInt32:
+		return commandScalar[int32](raw, dt)
+	case TypeInt64:
+		return commandScalar[int64](raw, dt)
+	case TypeUint8:
+		return commandScalar[uint8](raw, dt)
+	case TypeUint16:
+		return commandScalar[uint16](raw, dt)
+	case TypeUint32:
+		return commandScalar[uint32](raw, dt)
+	case TypeUint64:
+		return commandScalar[uint64](raw, dt)
+	case TypeFloat32, TypeFloat64:
+		return commandFloat(raw, dt)
+	case TypeString:
+		return commandScalar[string](raw, dt)
+	case TypeBytes:
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil || strings.ContainsAny(s, "\r\n") {
+			return nil, fmt.Errorf("bytes value must be a base64 string")
+		}
+		return base64.StdEncoding.Strict().DecodeString(s)
+	default:
+		return nil, fmt.Errorf("unsupported write type: %d", dt)
+	}
+}
+
+func commandScalar[T any](raw json.RawMessage, dt DataType) (any, error) {
+	var v T
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, fmt.Errorf("value must be a valid %s within its range", dt)
+	}
+	return v, nil
+}
+
+func commandFloat(raw json.RawMessage, dt DataType) (any, error) {
+	bits := 64
+	if dt == TypeFloat32 {
+		bits = 32
+	}
+	text := string(raw)
+	v, err := strconv.ParseFloat(text, bits)
+	// ParseFloat reports overflow but silently rounds underflow to zero.
+	mantissa, _, _ := strings.Cut(strings.ToLower(text), "e")
+	if err != nil || (v == 0 && strings.ContainsAny(mantissa, "123456789")) {
+		return nil, fmt.Errorf("value must be a finite %s within its range", dt)
+	}
+	if dt == TypeFloat32 {
+		return float32(v), nil
+	}
+	return v, nil
 }

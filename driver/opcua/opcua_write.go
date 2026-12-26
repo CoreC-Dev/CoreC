@@ -30,7 +30,8 @@ func (d *OPCUADriver) Write(ctx context.Context, commands []core.WriteCommand) (
 	// positions whenever any command is skipped.
 	validIndices := make([]int, 0, len(commands))
 
-	for i, cmd := range commands {
+	for i := range commands {
+		cmd := commands[i]
 		d.RLock()
 		nodeID, ok := d.nodeIDs[cmd.Tag]
 		cfg := d.tags[cmd.Tag]
@@ -84,19 +85,30 @@ func (d *OPCUADriver) Write(ctx context.Context, commands []core.WriteCommand) (
 		return nil, fmt.Errorf("opcua batch write failed: %w", err)
 	}
 
+	if resp == nil || len(resp.Results) != len(validIndices) {
+		return nil, fmt.Errorf("opcua batch write failed: invalid acknowledgement count")
+	}
 	for i, code := range resp.Results {
-		origIdx := validIndices[i]
-		if code == ua.StatusOK {
-			results[origIdx] = core.WriteResult{Success: true}
-		} else {
-			results[origIdx] = core.WriteResult{
-				Success: false,
-				Error:   fmt.Sprintf("opcua write status: %v", code),
-			}
-		}
+		results[validIndices[i]] = opcuaWriteResult(code)
 	}
 
 	return results, nil
+}
+
+func opcuaWriteResult(code ua.StatusCode) core.WriteResult {
+	if code == ua.StatusOK {
+		return core.WriteResult{Success: true}
+	}
+	result := core.WriteResult{Error: fmt.Sprintf("opcua write status: %v", code)}
+	switch code {
+	case ua.StatusBadNodeIDInvalid, ua.StatusBadNodeIDUnknown, ua.StatusBadAttributeIDInvalid,
+		ua.StatusBadIndexRangeInvalid, ua.StatusBadIndexRangeNoData, ua.StatusBadNotWritable,
+		ua.StatusBadWriteNotSupported, ua.StatusBadUserAccessDenied, ua.StatusBadTypeMismatch,
+		ua.StatusBadOutOfRange, ua.StatusBadNotSupported, ua.StatusBadInvalidArgument:
+		return result
+	}
+	result.OutcomeUnknown = true
+	return result
 }
 
 // handleWriteError records a failed batch write and, when the failure is

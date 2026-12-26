@@ -12,6 +12,20 @@ import (
 	"github.com/gopcua/opcua/ua"
 )
 
+func TestOPCUAWriteOutcome(t *testing.T) {
+	for _, code := range []ua.StatusCode{ua.StatusBadTimeout, ua.StatusBadConnectionClosed, ua.StatusUncertain, ua.StatusGoodCompletesAsynchronously} {
+		if result := opcuaWriteResult(code); result.Success || !result.OutcomeUnknown {
+			t.Errorf("%v: %+v", code, result)
+		}
+	}
+	if result := opcuaWriteResult(ua.StatusBadNotWritable); result.Success || result.OutcomeUnknown {
+		t.Errorf("not writable: %+v", result)
+	}
+	if result := opcuaWriteResult(ua.StatusOK); !result.Success || result.OutcomeUnknown {
+		t.Errorf("OK: %+v", result)
+	}
+}
+
 func TestOPCUAInitValidation(t *testing.T) {
 	cfg := core.DriverConfig{
 		Name: "test-opcua",
