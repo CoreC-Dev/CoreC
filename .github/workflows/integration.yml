@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: CoreC-Dev/CoreC-Dashboard
-          ref: ${{ github.event_name == 'schedule' && 'main' || '7812848deae59ac2f61353d5a2be0b37a1651c35' }}
+          ref: ${{ github.event_name == 'schedule' && 'main' || 'b65f034500637cf2f1b5266241e25b783d150984' }}
           path: CoreC-Dashboard
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
