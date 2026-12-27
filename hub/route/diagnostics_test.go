@@ -171,7 +171,10 @@ func assertSnapshotEvidenceKinds(t *testing.T, snap diagnosticsSnapshot) {
 			t.Errorf("evidence %s missing id/captured_at", ev.Kind)
 		}
 	}
-	for _, want := range []string{"driver_status", "transport_status", "engine_stats", "tag_value", "alerts", "rules", "dead_letters", "write_history", "scheduler_health", "latency", "data_age"} {
+	if kinds["transport_status"] != 0 {
+		t.Fatal("unrelated transport included")
+	}
+	for _, want := range []string{"driver_status", "engine_stats", "tag_value", "alerts", "rules", "dead_letters", "write_history", "scheduler_health", "latency", "data_age"} {
 		if kinds[want] == 0 {
 			t.Errorf("no %s evidence; got %v", want, kinds)
 		}
@@ -224,9 +227,12 @@ func assertSnapshotSubjectsAndLogGap(t *testing.T, snap diagnosticsSnapshot) {
 	if len(snap.Subjects) == 0 {
 		t.Error("subjects missing")
 	}
-	if len(snap.Unavailable) != 1 || snap.Unavailable[0].Kind != "logs" || !strings.Contains(snap.Unavailable[0].Reason, "no retained historical snapshot") {
-		t.Errorf("log-history limitation was not reported: %v", snap.Unavailable)
+	for _, g := range snap.Unavailable {
+		if g.Kind == "logs" && strings.Contains(g.Reason, "no retained historical snapshot") {
+			return
+		}
 	}
+	t.Errorf("log-history limitation was not reported: %v", snap.Unavailable)
 }
 
 func TestDiagnosticsSnapshotIncludeNarrowsKinds(t *testing.T) {
