@@ -8,7 +8,7 @@ defineProps<{ tag: string; time: string; value: number; unit: string }>()
 const scenarios = [
   {
     label: '正常发送', target: 'primary', result: '主站已接收',
-    text: '这条模拟链路只把读数发给 HTTP 主站。主站确认收到，备站就不用接手。',
+    text: '厂区网关把这条模拟读数发往区域中心的 HTTP 主站。主站确认收到，备站就不用接手。',
   },
   {
     label: '主站离线', target: 'backup', result: '备站已接收',
@@ -34,9 +34,9 @@ const destination = computed(() => receivers.find(({ id }) => id === scene.value
 </script>
 
 <template>
-  <div class="delivery">
+  <section class="delivery" aria-labelledby="delivery-title">
     <div class="site-width drill">
-      <h3 class="site-title">断网时，这条数据去哪了？</h3>
+      <h2 id="delivery-title" class="site-title">断网时，这条数据去哪了？</h2>
       <div class="scenario-options" role="group" aria-label="模拟 HTTP 链路" :style="{ '--step': step }">
         <button v-for="(item, i) in scenarios" :key="item.label" type="button" :aria-pressed="step === i" @click="step = i">{{ item.label }}</button>
       </div>
@@ -73,7 +73,7 @@ const destination = computed(() => receivers.find(({ id }) => id === scene.value
       </div>
       <a class="text-link" :href="withBase('/architecture/dataflow.html')">查看数据流图 <Icon name="arrow"/></a>
     </div>
-  </div>
+  </section>
 </template>
 
 <style scoped>
@@ -139,7 +139,7 @@ const destination = computed(() => receivers.find(({ id }) => id === scene.value
 }
 @media (max-width: 710px) {
   .drill { width: 92%; }
-  h3.site-title { font-size: clamp(1.45rem, 6.2vw, 2rem); }
+  .site-title { font-size: clamp(1.45rem, 6.2vw, 2rem); }
   .scenario-options { --pad: 4px; margin-top: 1.6rem; }
   .scenario-options button { font-size: clamp(.75rem, 3.35vw, .9rem); min-height: 40px; }
   .route { height: 11rem; margin-block: 2.5rem; grid-template-columns: 29% 1fr auto 1.4fr auto; }
