@@ -360,6 +360,21 @@ func unsafeIntegerFloat(value any) bool {
 	return false
 }
 
+// ValidJSONText reports whether data contains one JSON value without invalid
+// UTF-8 or unpaired surrogate escapes that encoding/json would replace.
+func ValidJSONText(data []byte) bool {
+	return json.Valid(data) && utf8.Valid(data) && validCommandEscapes(data)
+}
+
+// DecodeJSONValue decodes a non-null scalar directly at its declared width.
+// Unlike DataPoint.UnmarshalJSON, it never falls back to a different type.
+func (dt DataType) DecodeJSONValue(raw json.RawMessage) (any, error) {
+	if !ValidJSONText(raw) {
+		return nil, fmt.Errorf("invalid JSON value for %s", dt)
+	}
+	return decodeCommandValue(bytes.TrimSpace(raw), dt)
+}
+
 func decodeCommandValue(raw json.RawMessage, dt DataType) (any, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil, fmt.Errorf(`"value" is required`)
