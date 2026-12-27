@@ -12,10 +12,10 @@ func TestEvidenceScope(t *testing.T) {
 		want             []string
 		bad              bool
 	}{
-		{"near match", "read_tag", `{"tags":{"temp":{"driver":"a","value":"unrelated"}}}`, []string{`"tags":{}`}, false},
-		{"no cache", "read_tag", `{"tags":null}`, []string{`"tags":{}`}, false},
-		{"wrong driver", "read_tag", `{"tags":{"t":{"driver":"b","value":"unrelated"}}}`, nil, true},
-		{"wrong tag", "read_tag", `{"tags":{"t":{"driver":"a","tag":"temp"}}}`, nil, true},
+		{"near match", "read_tag", `{"scope":{"driver":"a"},"complete":true,"points":[{"driver":"a","tag":"temp","type":"string","quality":0,"timestamp":"2026-01-01T00:00:00Z","value":"unrelated"}]}`, []string{`"tags":{}`}, false},
+		{"no cache", "read_tag", `{"scope":{"driver":"a"},"complete":true,"points":[]}`, []string{`"tags":{}`}, false},
+		{"wrong driver", "read_tag", `{"scope":{"driver":"a"},"complete":true,"points":[{"driver":"b","tag":"t","type":"string","quality":0,"timestamp":"2026-01-01T00:00:00Z","value":"unrelated"}]}`, nil, true},
+		{"missing tag", "read_tag", `{"scope":{"driver":"a"},"complete":true,"points":[{"driver":"a","type":"string","quality":0,"timestamp":"2026-01-01T00:00:00Z","value":"unrelated"}]}`, nil, true},
 		{"invalid", "read_tag", `{}`, nil, true},
 		{"alerts", "list_alerts", `{"alerts":[{"driver":"a","acked":true},{"driver":"a","acked":false},{"driver":"unrelated","acked":true}],"active_count":3,"acked_count":2,"history":["unrelated"]}`, []string{`"active_count":2`, `"acked_count":1`, `"unacked_count":1`, `"total_active":3`, `"total_acked":2`}, false},
 		{"empty alerts", "list_alerts", `{"alerts":null,"active_count":0,"acked_count":0}`, []string{`"alerts":[]`}, false},
@@ -28,7 +28,11 @@ func TestEvidenceScope(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := fakeCoreC(t, 200, tc.body)
 			s := &server{base: srv.URL, secret: "sekrit", client: srv.Client()}
-			text, bad := s.callTool(tc.tool, args)
+			filters := args
+			if tc.tool == "list_alerts" {
+				filters = map[string]any{"driver": "a"}
+			}
+			text, bad := s.callTool(tc.tool, filters)
 			if bad != tc.bad || strings.Contains(text, "unrelated") {
 				t.Fatalf("unscoped or unexpected result: %s, bad=%t", text, bad)
 			}

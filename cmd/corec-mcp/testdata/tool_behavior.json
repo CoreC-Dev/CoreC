@@ -1,0 +1,411 @@
+{
+  "get": {
+    "/drivers": {
+      "drivers": [
+        {
+          "name": "plc",
+          "state": 2,
+          "can_write": true,
+          "write_route": "device-tag",
+          "write_revision": "rev1"
+        }
+      ]
+    },
+    "/tags/catalog?driver=plc&limit=500": {
+      "total": 1,
+      "tags": [
+        {
+          "driver": "plc",
+          "name": "temp",
+          "address": "42",
+          "type": "int16",
+          "scale": 0.5,
+          "offset": 1,
+          "protect": "read-write"
+        }
+      ]
+    },
+    "/tags/snapshot?driver=plc": {
+      "scope": { "driver": "plc" },
+      "complete": true,
+      "points": [
+        {
+          "driver": "plc",
+          "device": "A",
+          "tag": "temp",
+          "type": "int16",
+          "value": 11,
+          "quality": 0,
+          "timestamp": "2026-01-01T00:00:00Z"
+        },
+        {
+          "driver": "plc",
+          "device": "B",
+          "tag": "temp",
+          "type": "int16",
+          "value": 22.5,
+          "quality": 0,
+          "timestamp": "2026-01-01T00:00:00Z"
+        },
+        {
+          "driver": "plc",
+          "device": "B",
+          "tag": "temp_in",
+          "type": "int16",
+          "value": 99,
+          "quality": 0,
+          "timestamp": "2026-01-01T00:00:00Z"
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "list-preserves-device-identities",
+      "tool": "list_tags",
+      "args": { "driver": "plc", "tag": "temp" },
+      "expect": {
+        "complete": true,
+        "matched": 3,
+        "returned": 3,
+        "points": [
+          ["plc", "A", "temp", 11],
+          ["plc", "B", "temp", 22.5],
+          ["plc", "B", "temp_in", 99]
+        ]
+      }
+    },
+    {
+      "name": "ambiguous-device",
+      "tool": "read_tag",
+      "args": { "driver": "plc", "tag": "temp" },
+      "error": "ambiguous"
+    },
+    {
+      "name": "exact-device-and-tag-not-prefix",
+      "tool": "read_tag",
+      "args": { "driver": "plc", "device": "B", "tag": "temp" },
+      "expect": {
+        "complete": true,
+        "matched": 1,
+        "returned": 1,
+        "points": [["plc", "B", "temp", 22.5]]
+      }
+    },
+    {
+      "name": "no-device-fallback",
+      "tool": "read_tag",
+      "args": { "driver": "plc", "device": "b", "tag": "temp" },
+      "expect": { "complete": true, "matched": 0, "returned": 0, "points": [] }
+    },
+    {
+      "name": "write-needs-device",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "tag": "temp",
+        "type": "int16",
+        "value": 10,
+        "raw": true,
+        "write_revision": "rev1"
+      },
+      "expect": { "outcome": "unsent" }
+    },
+    {
+      "name": "write-unknown-device",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "C",
+        "tag": "temp",
+        "type": "int16",
+        "value": 10,
+        "raw": true,
+        "write_revision": "rev1"
+      },
+      "expect": { "outcome": "unsent" }
+    },
+    {
+      "name": "write-needs-explicit-units",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "A",
+        "tag": "temp",
+        "type": "int16",
+        "value": 10,
+        "write_revision": "rev1"
+      },
+      "expect": { "outcome": "unsent" }
+    },
+    {
+      "name": "write-needs-revision",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "A",
+        "tag": "temp",
+        "type": "int16",
+        "value": 10,
+        "raw": true
+      },
+      "expect": { "outcome": "unsent" }
+    },
+    {
+      "name": "stale-revision",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "A",
+        "tag": "temp",
+        "type": "int16",
+        "value": 10,
+        "raw": true,
+        "write_revision": "rev0"
+      },
+      "expect": { "outcome": "unsent" }
+    },
+    {
+      "name": "fractional-register",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "B",
+        "tag": "temp",
+        "type": "float64",
+        "value": 10.25,
+        "raw": false,
+        "write_revision": "rev1"
+      },
+      "expect": { "outcome": "unsent" }
+    },
+    {
+      "name": "engineering-overflow",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "A",
+        "tag": "temp",
+        "type": "int16",
+        "value": 20000,
+        "raw": false,
+        "write_revision": "rev1"
+      },
+      "expect": { "outcome": "unsent" }
+    },
+    {
+      "name": "raw-register-ack",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "A",
+        "tag": "temp",
+        "type": "int16",
+        "value": 20000,
+        "raw": true,
+        "write_revision": "rev1"
+      },
+      "post": {
+        "path": "/write",
+        "status": 200,
+        "body": { "request_id": "$request_id", "success": true }
+      },
+      "expect": { "outcome": "confirmed" }
+    },
+    {
+      "name": "engineering-units-ack",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "B",
+        "tag": "temp",
+        "type": "float64",
+        "value": 10.5,
+        "raw": false,
+        "write_revision": "rev1"
+      },
+      "post": {
+        "path": "/write",
+        "status": 200,
+        "body": { "request_id": "$request_id", "success": true, "outcome_unknown": false }
+      },
+      "expect": { "outcome": "confirmed" }
+    },
+    {
+      "name": "driver-refusal",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "A",
+        "tag": "temp",
+        "type": "int16",
+        "value": 10,
+        "raw": true,
+        "write_revision": "rev1"
+      },
+      "post": {
+        "path": "/write",
+        "status": 200,
+        "body": { "request_id": "$request_id", "success": false, "error": "refused" }
+      },
+      "expect": { "outcome": "rejected" }
+    },
+    {
+      "name": "rate-limited",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "A",
+        "tag": "temp",
+        "type": "int16",
+        "value": 10,
+        "raw": true,
+        "write_revision": "rev1"
+      },
+      "post": { "path": "/write", "status": 429, "body": { "error": "rate limited" } },
+      "expect": { "outcome": "rejected" }
+    },
+    {
+      "name": "revision-changed-after-preflight",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "A",
+        "tag": "temp",
+        "type": "int16",
+        "value": 10,
+        "raw": true,
+        "write_revision": "rev1"
+      },
+      "post": { "path": "/write", "status": 412, "body": { "error": "stale revision" } },
+      "expect": { "outcome": "unsent" }
+    },
+    {
+      "name": "success-missing-request-id",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "A",
+        "tag": "temp",
+        "type": "int16",
+        "value": 10,
+        "raw": true,
+        "write_revision": "rev1"
+      },
+      "post": { "path": "/write", "status": 200, "body": { "success": true } },
+      "expect": { "outcome": "unknown" }
+    },
+    {
+      "name": "refusal-missing-request-id",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "A",
+        "tag": "temp",
+        "type": "int16",
+        "value": 10,
+        "raw": true,
+        "write_revision": "rev1"
+      },
+      "post": { "path": "/write", "status": 200, "body": { "success": false, "error": "refused" } },
+      "expect": { "outcome": "unknown" }
+    },
+    {
+      "name": "unrelated-ack",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "A",
+        "tag": "temp",
+        "type": "int16",
+        "value": 10,
+        "raw": true,
+        "write_revision": "rev1"
+      },
+      "post": {
+        "path": "/write",
+        "status": 200,
+        "body": { "request_id": "different", "success": true }
+      },
+      "expect": { "outcome": "unknown" }
+    },
+    {
+      "name": "contradictory-ack",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "A",
+        "tag": "temp",
+        "type": "int16",
+        "value": 10,
+        "raw": true,
+        "write_revision": "rev1"
+      },
+      "post": {
+        "path": "/write",
+        "status": 200,
+        "body": { "request_id": "$request_id", "success": true, "outcome_unknown": true }
+      },
+      "expect": { "outcome": "unknown" }
+    },
+    {
+      "name": "gateway-timeout",
+      "tool": "write_tag",
+      "args": {
+        "driver": "plc",
+        "device": "A",
+        "tag": "temp",
+        "type": "int16",
+        "value": 10,
+        "raw": true,
+        "write_revision": "rev1"
+      },
+      "post": { "path": "/write", "status": 504, "body": { "error": "timeout" } },
+      "expect": { "outcome": "unknown" }
+    },
+    {
+      "name": "invalid-config-is-a-verdict",
+      "tool": "validate_configs",
+      "args": { "payload": "global: {}" },
+      "post": {
+        "path": "/configs/validate",
+        "status": 400,
+        "body": { "valid": false, "error": "invalid config" }
+      },
+      "expect": { "valid": false }
+    },
+    {
+      "name": "http-error-is-not-a-verdict",
+      "tool": "validate_configs",
+      "args": { "payload": "global: {}" },
+      "post": { "path": "/configs/validate", "status": 400, "body": { "error": "bad request" } },
+      "error": "no-verdict"
+    },
+    {
+      "name": "rule-mismatch-and-unasserted-observation",
+      "tool": "preview_rules_batch",
+      "args": {
+        "match": "value > 1",
+        "cases": [{ "point": { "value": 2 }, "expected": false }, { "point": { "value": 0 } }]
+      },
+      "post": {
+        "path": "/rules/preview/batch",
+        "status": 200,
+        "body": {
+          "results": [
+            { "index": 0, "matched": true, "expected": false, "ok": false },
+            { "index": 1, "matched": false, "ok": true }
+          ],
+          "errors": 0
+        }
+      },
+      "expect": {
+        "results": [
+          { "index": 0, "matched": true, "expected": false, "ok": false },
+          { "index": 1, "matched": false, "ok": true }
+        ],
+        "errors": 0
+      }
+    }
+  ]
+}

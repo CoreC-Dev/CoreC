@@ -1,12 +1,12 @@
 {
   "comment": "Generated from toolDefs() by cmd/corec-mcp/tools_manifest_test.go; do not edit by hand. Rewrite with: go test ./cmd/corec-mcp -run TestToolsManifest -update",
   "contract_version": "2",
-  "contract_sha256": "sha256:f70ab3b8ed1351d06c24b24bc53141c435a71915b8b72e29101c116640613fd4",
+  "contract_sha256": "sha256:c1dcf587f279ac66eac26ada41b599dba350bb01ca9a33ca79e038d1c3cfc667",
   "tools": [
     {
       "name": "ack_alert",
       "title": "Acknowledge alert",
-      "description": "Acknowledge an active alert by key (the key is returned by list_alerts). Acknowledgement does not clear it; only silence for the active window does.",
+      "description": "Acknowledge a verified active alert occurrence, not recovery. MCP refuses key-only control.",
       "input_schema": {
         "properties": {
           "key": {
@@ -75,7 +75,7 @@
     {
       "name": "driver_status",
       "title": "Get driver status",
-      "description": "Report one driver's status: connection state, last read/error, tag count and error/reconnect counters.",
+      "description": "Report one driver's status including connection state, counters and, when available, can_write, write_route and write_revision. Review the exact target and revision before requesting a write.",
       "input_schema": {
         "properties": {
           "name": {
@@ -99,7 +99,7 @@
     {
       "name": "failed_writes",
       "title": "List failed writes",
-      "description": "List write commands that failed after all retries (dead letters), optionally filtered by driver, tag or source (engine or ingress).",
+      "description": "List dead letters by driver, tag or source (engine or ingress). This is not a receipt for a particular write and cannot prove its outcome.",
       "input_schema": {
         "properties": {
           "driver": {
@@ -253,7 +253,7 @@
     {
       "name": "list_rules",
       "title": "List rules",
-      "description": "List configured rules with their match expression, action, priority, enabled state and hit/miss counters.",
+      "description": "List runtime rules with match, action, target, mirror targets, continue, priority, disabled and counters. Missing fields are unknown. Rule intent and counters do not prove delivery.",
       "input_schema": {
         "properties": {},
         "type": "object"
@@ -269,15 +269,19 @@
     {
       "name": "list_tags",
       "title": "List latest tag values",
-      "description": "List the latest collected values (value, type, quality, timestamp) of configured points, optionally filtered by driver or tag name substring.",
+      "description": "List cached points with device, quality and timestamp. Filter by exact driver/device and tag substring. A partial snapshot (complete:false) cannot establish uniqueness or absence; cached data is not a live read.",
       "input_schema": {
         "properties": {
+          "device": {
+            "description": "optional exact nonblank device name",
+            "type": "string"
+          },
           "driver": {
-            "description": "optional driver name to filter by",
+            "description": "optional exact driver name",
             "type": "string"
           },
           "tag": {
-            "description": "optional tag name substring to filter by",
+            "description": "optional tag name substring",
             "type": "string"
           }
         },
@@ -288,7 +292,7 @@
       "danger": "none",
       "rest": {
         "method": "GET",
-        "path": "/tags"
+        "path": "/tags/snapshot"
       }
     },
     {
@@ -310,7 +314,7 @@
     {
       "name": "pause_driver",
       "title": "Pause driver",
-      "description": "Pause a driver's collection. The connection is kept; no data points are produced until resumed.",
+      "description": "Pause future collection scheduling; in-flight reads may still complete. Requires verified driver identity. MCP refuses name-only control.",
       "input_schema": {
         "properties": {
           "name": {
@@ -334,7 +338,7 @@
     {
       "name": "preview_rules_batch",
       "title": "Preview rule cases",
-      "description": "Evaluate one match expression against 1–20 sample points in an isolated engine (POST /rules/preview/batch), optionally comparing each result with expected. Returns per-case matched/ok/error and compile_error; mismatches and expression errors are results, not failed calls. Does not change active rules, publish data or execute actions.",
+      "description": "Evaluate one complete expression on isolated samples without running actions. A compile_error means no cases ran. A row error is not a mismatch. Without expected, matched is an observation, not a passed assertion. Check the tool error channel for a failed request.",
       "input_schema": {
         "properties": {
           "cases": {
@@ -419,15 +423,19 @@
     {
       "name": "read_tag",
       "title": "Read one tag",
-      "description": "Return the latest cached value of one point on one driver.",
+      "description": "Read a cached point by exact driver and tag; specify device if ambiguous. Check quality, timestamp and staleness. A partial snapshot (complete:false) cannot establish uniqueness or absence.",
       "input_schema": {
         "properties": {
+          "device": {
+            "description": "optional exact nonblank device name",
+            "type": "string"
+          },
           "driver": {
-            "description": "driver name",
+            "description": "exact driver name",
             "type": "string"
           },
           "tag": {
-            "description": "tag (point) name",
+            "description": "exact tag name",
             "type": "string"
           }
         },
@@ -442,13 +450,13 @@
       "danger": "none",
       "rest": {
         "method": "GET",
-        "path": "/tags"
+        "path": "/tags/snapshot"
       }
     },
     {
       "name": "resume_driver",
       "title": "Resume driver",
-      "description": "Resume a paused driver's collection.",
+      "description": "Resume scheduling for a verified paused driver; this does not prove data has resumed. MCP refuses name-only control.",
       "input_schema": {
         "properties": {
           "name": {
@@ -496,7 +504,7 @@
     {
       "name": "validate_configs",
       "title": "Validate configuration",
-      "description": "Dry-run a candidate configuration against CoreC's validator without applying it (POST /configs/validate). Reports valid/invalid plus a fixed error summary; detailed error text is withheld from MCP output.",
+      "description": "Dry-run a configuration without applying it. Only a structured validation verdict establishes valid or invalid. A failed request is not a verdict; error details are withheld.",
       "input_schema": {
         "properties": {
           "payload": {
@@ -520,19 +528,23 @@
     {
       "name": "write_tag",
       "title": "Write tag value",
-      "description": "Write a value to a point. The engine enforces per-tag write protection and device write pacing: a read-only point, or a write inside the pacing window, is refused with the reason rather than queued.",
+      "description": "Request one reviewed write. Requires current route, complete target evidence, explicit units and the reviewed revision. MCP -allow-write is not human approval. Check outcome and request_id: confirmed is a driver acknowledgement, not readback; never automatically retry, especially if unknown.",
       "input_schema": {
         "properties": {
+          "device": {
+            "description": "exact nonblank device name; required for device-tag, forbidden for driver-tag",
+            "type": "string"
+          },
           "driver": {
-            "description": "driver name",
+            "description": "exact driver name",
             "type": "string"
           },
           "raw": {
-            "description": "optional: skip scale/offset inversion and write the raw device value",
+            "description": "true: raw device units; false: engineering units with inverse scale/offset",
             "type": "boolean"
           },
           "tag": {
-            "description": "tag (point) name",
+            "description": "exact tag name",
             "type": "string"
           },
           "type": {
@@ -540,14 +552,20 @@
             "type": "string"
           },
           "value": {
-            "description": "value to write, matching the declared type"
+            "description": "typed JSON scalar; exact integer token for integers, canonical base64 for bytes"
+          },
+          "write_revision": {
+            "description": "write_revision from the reviewed driver status; never substitute a newer revision",
+            "type": "string"
           }
         },
         "required": [
           "driver",
           "tag",
           "type",
-          "value"
+          "value",
+          "raw",
+          "write_revision"
         ],
         "type": "object"
       },
