@@ -23,7 +23,8 @@ func exportDeliveryFixtures(t *testing.T, eng core.Engine, dir string) {
 	for _, fixture := range []struct{ path, file string }{
 		{"/transports", "transports.json"},
 		{"/stats", "stats.json"},
-		{"/diagnostics/snapshot?include=transport_status", "diagnostics.json"},
+		{"/diagnostics/snapshot?transport=primary", "diagnostics.json"},
+		{"/diagnostics/snapshot?include=transport_status", "diagnostics-instance.json"},
 	} {
 		writeFixture(t, dir, fixture.file, api.get(t, fixture.path))
 	}
