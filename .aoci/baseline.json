@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-21T05:25:29Z",
-  "updated_at": "2026-12-26T04:09:22Z",
+  "updated_at": "2026-12-27T03:31:44Z",
   "files": {
     ".editorconfig": {
       "role": "index",
@@ -181,9 +181,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "871109208d82f1d8e5b5b6d364201f0d7d75507c0941658ef1e56bde8d15fe1b",
-      "size": 145363,
-      "normalized_sha256": "871109208d82f1d8e5b5b6d364201f0d7d75507c0941658ef1e56bde8d15fe1b"
+      "sha256": "ec389006dd17b8fd0670c1283bbb48f0d3e7c48d3c970d13182e6b706121d997",
+      "size": 148613,
+      "normalized_sha256": "ec389006dd17b8fd0670c1283bbb48f0d3e7c48d3c970d13182e6b706121d997"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1241,11 +1241,53 @@
       "size": 4209,
       "normalized_sha256": "a28ca317a90431807d8ec4bb8df7c0ffcd592ccca63f037b4ebd5fdf06eb4ce4"
     },
+    "docs/.vitepress/theme/components/DeliveryDemo.vue": {
+      "role": "index",
+      "sha256": "c9a0691549d09d68a96f6506281047a096fe40be31332d75d5f51f1ffa43e096",
+      "size": 9017,
+      "normalized_sha256": "c9a0691549d09d68a96f6506281047a096fe40be31332d75d5f51f1ffa43e096"
+    },
     "docs/.vitepress/theme/components/DiagramFrame.vue": {
       "role": "index",
       "sha256": "33224263bdb6b510be8c6296766306f180acb5b83b8f6229104aecee31b58195",
       "size": 5369,
       "normalized_sha256": "33224263bdb6b510be8c6296766306f180acb5b83b8f6229104aecee31b58195"
+    },
+    "docs/.vitepress/theme/components/SignalStage.vue": {
+      "role": "index",
+      "sha256": "600721c95f83acdc043027d672b33af420f29bf9abddfd46dabdcf6429f4ac06",
+      "size": 11423,
+      "normalized_sha256": "600721c95f83acdc043027d672b33af420f29bf9abddfd46dabdcf6429f4ac06"
+    },
+    "docs/.vitepress/theme/components/SiteHome.vue": {
+      "role": "index",
+      "sha256": "f2fac9985c6729219a6268d954c00361149dfb7f161d684517c0b1e128cb9811",
+      "size": 8838,
+      "normalized_sha256": "f2fac9985c6729219a6268d954c00361149dfb7f161d684517c0b1e128cb9811"
+    },
+    "docs/.vitepress/theme/components/SiteIcon.vue": {
+      "role": "index",
+      "sha256": "798ff2ece95f17979bb9ccfc551df3448dc4ba5f9b7aff1a4ab6794dfa5581f3",
+      "size": 1102,
+      "normalized_sha256": "798ff2ece95f17979bb9ccfc551df3448dc4ba5f9b7aff1a4ab6794dfa5581f3"
+    },
+    "docs/.vitepress/theme/components/signal.css": {
+      "role": "index",
+      "sha256": "df8d28578a7c6b389048b99937465a1b99c3606e291df0de3ca546747a455ceb",
+      "size": 9592,
+      "normalized_sha256": "df8d28578a7c6b389048b99937465a1b99c3606e291df0de3ca546747a455ceb"
+    },
+    "docs/.vitepress/theme/components/signal.ts": {
+      "role": "index",
+      "sha256": "9b78912e6d8020bbb61499e126803789c17a674625eed31c91ff2ace1820a65f",
+      "size": 4409,
+      "normalized_sha256": "9b78912e6d8020bbb61499e126803789c17a674625eed31c91ff2ace1820a65f"
+    },
+    "docs/.vitepress/theme/components/site.css": {
+      "role": "index",
+      "sha256": "a52b67c11dc57503e91c13ec45d230f2fa09720b24e065e1c4601037ec105fc5",
+      "size": 10954,
+      "normalized_sha256": "a52b67c11dc57503e91c13ec45d230f2fa09720b24e065e1c4601037ec105fc5"
     },
     "docs/.vitepress/theme/index.ts": {
       "role": "index",
@@ -1453,9 +1495,9 @@
     },
     "docs/index.md": {
       "role": "index",
-      "sha256": "cc484daabf784bd4fe5535950cd009ba885ab64bf28b68b51116dde9aa8e3426",
-      "size": 1908,
-      "normalized_sha256": "cc484daabf784bd4fe5535950cd009ba885ab64bf28b68b51116dde9aa8e3426"
+      "sha256": "eae4a2224c6d789c5a629deab353f0bffa86a34cb7970a00f1699ed8d19b7a7e",
+      "size": 406,
+      "normalized_sha256": "eae4a2224c6d789c5a629deab353f0bffa86a34cb7970a00f1699ed8d19b7a7e"
     },
     "docs/license.md": {
       "role": "index",
