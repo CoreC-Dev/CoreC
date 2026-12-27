@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -113,7 +112,7 @@ func TestWriteToolsExposedWithAllowWrite(t *testing.T) {
 }
 
 func TestCallToolForwardsToRest(t *testing.T) {
-	srv, paths := fakeCoreC(t, 200, `{"drivers":[]}`)
+	srv, paths := fakeCoreC(t, 200, `{"scope":{"driver":"plc 1"},"complete":true,"points":[]}`)
 	s := &server{base: srv.URL, secret: "sekrit", client: srv.Client(), write: false}
 
 	text, isErr := s.callTool("list_tags", map[string]any{"driver": "plc 1", "tag": "temp"})
@@ -124,29 +123,24 @@ func TestCallToolForwardsToRest(t *testing.T) {
 		t.Fatalf("expected one HTTP request, got %d", len(*paths))
 	}
 	got := (*paths)[0]
-	if !strings.HasPrefix(got, "/tags?") {
-		t.Fatalf("path = %q, want /tags with a query", got)
-	}
-	if !strings.Contains(got, "driver=plc+1") {
-		t.Errorf("driver not escaped in %q (want plc+1)", got)
+	if got != "/tags/snapshot?driver=plc+1" {
+		t.Fatalf("path = %q, want snapshot with only an escaped driver", got)
 	}
 }
 
-// TestCallToolSurfacesErrorStatus: the engine's 429 (write paced) and 400
-// (write protected) must reach the agent with their status and reason intact,
-// otherwise it cannot tell "back off" from "fix the command".
+// A failure during preflight is distinct from refusal after dispatch.
 func TestCallToolSurfacesErrorStatus(t *testing.T) {
 	srv, _ := fakeCoreC(t, 429, `{"error":"tag \"sp\" is read-only (protect: read-only)"}`)
 	s := &server{base: srv.URL, secret: "sekrit", client: srv.Client(), write: true}
 
 	text, isErr := s.callTool("write_tag", map[string]any{
-		"driver": "plc", "tag": "sp", "type": "int16", "value": 1, "raw": true,
+		"driver": "plc", "tag": "sp", "type": "int16", "value": json.Number("1"), "raw": true, "write_revision": "rev1",
 	})
 	if !isErr {
 		t.Fatal("a 429 must be reported as a tool error")
 	}
-	if !strings.Contains(text, "HTTP 429") || !strings.Contains(text, "read-only") {
-		t.Errorf("error text should carry status and reason, got %q", text)
+	if !strings.Contains(text, "HTTP 429") || !strings.Contains(text, `"outcome":"unsent"`) || strings.Contains(text, "read-only") {
+		t.Errorf("expected unsent with status but no backend text, got %q", text)
 	}
 }
 
@@ -209,48 +203,31 @@ func toolNames(t *testing.T, defs []map[string]any) map[string]bool {
 func TestMCPIntegerTokensSurviveReadAndWrite(t *testing.T) {
 	for _, token := range []string{"9007199254740993", "-9007199254740993", "9223372036854775807", "-9223372036854775808", "18446744073709551615"} {
 		t.Run(token, func(t *testing.T) {
-			posted := make(chan string, 1)
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("Authorization") != "Bearer fixture-secret" {
-					t.Error("missing auth")
-				}
-				if r.Method == http.MethodPost {
-					body, err := io.ReadAll(r.Body)
-					if err != nil {
-						t.Error(err)
-					}
-					posted <- string(body)
-					_, _ = w.Write([]byte(`{}`))
-					return
-				}
-				_, _ = fmt.Fprintf(w, `{"tags":{"counter":{"driver":"plc","type":"uint64","value":%s},"counter_other":{"value":1}}}`, token)
-			}))
-			defer srv.Close()
-			s := &server{base: srv.URL, secret: "fixture-secret", client: srv.Client(), write: true}
-			text, bad := s.callTool("read_tag", map[string]any{"driver": "plc", "tag": "counter"})
-			if bad || !strings.Contains(text, `"value":`+token) || strings.Contains(text, "counter_other") {
+			kind := "uint64"
+			if strings.HasPrefix(token, "-") || token == "9223372036854775807" {
+				kind = "int64"
+			}
+			fixture := newWriteFixture()
+			fixture.catalog = fmt.Sprintf(`{"tags":[{"driver":"plc","name":"counter","address":"42","type":%q}],"total":1}`, kind)
+			fixture.snapshot = sampleSnapshot("plc", samplePoint("plc", "", "counter", kind, token))
+			s := fixture.server(t)
+			text, bad := stdioTool(t, s, "read_tag", `{"driver":"plc","tag":"counter"}`)
+			if bad || !strings.Contains(text, `"value":`+token) {
 				t.Fatalf("read lost exact token: %s", text)
 			}
-			request := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write_tag","arguments":{"driver":"plc","tag":"counter","type":"uint64","value":%s}}}`, token)
-			reply := s.handleLine([]byte(request))
-			if response, ok := reply.(rpcResponse); !ok || response.Error != nil {
-				t.Fatalf("call failed: %+v", reply)
-			}
-			body := <-posted
-			if !strings.Contains(body, `"value":`+token) {
-				t.Fatalf("write lost exact token: %s", body)
+			args := fmt.Sprintf(`{"driver":"plc","tag":"counter","type":%q,"value":%s,"raw":true,"write_revision":"rev1"}`, kind, token)
+			text, bad = stdioTool(t, s, "write_tag", args)
+			if bad || !strings.Contains(text, `"outcome":"confirmed"`) || len(fixture.posts) != 1 || string(fixture.posts[0]["value"]) != token {
+				t.Fatalf("write lost exact token: %s, posts %v", text, fixture.posts)
 			}
 		})
 	}
 }
 
-// TestReadTagNarrowsSubstringMatches: REST matches ?tag= as a substring, so a
-// plain pass-through would hand the agent temp_in/temp_out when it asked for
-// temp. The tool must return only the named point.
+// read_tag is exact even when a snapshot contains prefix-sharing points.
 func TestReadTagNarrowsSubstringMatches(t *testing.T) {
-	body := `{"tags":{"temp":{"tag":"temp","driver":"plc","value":21.5},` +
-		`"temp_in":{"tag":"temp_in","driver":"plc","value":1},` +
-		`"temp_out":{"tag":"temp_out","driver":"plc","value":2}}}`
+	body := sampleSnapshot("plc", samplePoint("plc", "", "temp", "float64", "21.5"),
+		samplePoint("plc", "", "temp_in", "float64", "1"), samplePoint("plc", "", "temp_out", "float64", "2"))
 	srv, _ := fakeCoreC(t, 200, body)
 	s := &server{base: srv.URL, secret: "sekrit", client: srv.Client(), write: false}
 
@@ -404,8 +381,8 @@ func TestValidateConfigsPostsPayload(t *testing.T) {
 	if gotBody["payload"] != "drivers: []" {
 		t.Errorf("payload sent as %v, want the candidate verbatim", gotBody["payload"])
 	}
-	if !strings.Contains(text, "address cannot be empty") {
-		t.Errorf("validator's reason missing from %q", text)
+	if !strings.Contains(text, `"valid":false`) || strings.Contains(text, "address cannot be empty") {
+		t.Errorf("expected a sanitized verdict in %q", text)
 	}
 }
 
@@ -426,7 +403,7 @@ func TestValidateConfigsRefusesEmptyPayload(t *testing.T) {
 
 // TestToolsCallEnvelope covers the path an agent actually takes:
 // tools/call over the JSON-RPC line, not callTool directly. It is the branch
-// hasTool() guards -- unknown names must be invalid-params here, before any
+// the tool registry guards -- unknown names must be invalid-params here, before any
 // HTTP request is made, and a tool's isErr must land in the result's isError
 // field rather than in the error object, or the agent cannot tell "this verb
 // failed" from "this server does not speak JSON-RPC".
@@ -471,12 +448,7 @@ func TestToolsCallEnvelope(t *testing.T) {
 	}
 }
 
-// An invalid config is this verb's ANSWER, not its failure. corec's validator
-// reports "invalid" as 400 + a JSON body; post() maps every non-2xx to isErr, so
-// without the downgrade in callConfig the agent is told its tool call broke --
-// and an agent that thinks a call broke retries it or apologises to the operator,
-// instead of fixing the config. 401 and friends are NOT downgraded: those mean
-// the call did not happen, which is a different sentence to a model.
+// An explicit invalid verdict is an answer, not a transport failure.
 func TestValidateConfigsReports400AsVerdict(t *testing.T) {
 	srv, _ := fakeCoreC(t, 400, `{"error":"api.secret is required when api.listen is set","valid":false}`)
 	s := &server{base: srv.URL, secret: "sekrit", client: srv.Client()}
@@ -485,8 +457,8 @@ func TestValidateConfigsReports400AsVerdict(t *testing.T) {
 	if isErr {
 		t.Fatalf("an invalid config must not be reported as a failed call: %q", text)
 	}
-	if !strings.Contains(text, "api.secret is required") {
-		t.Errorf("validator's reason lost: %q", text)
+	if !strings.Contains(text, `"valid":false`) || strings.Contains(text, "api.secret is required") {
+		t.Errorf("expected a sanitized invalid verdict: %q", text)
 	}
 }
 

@@ -2,6 +2,7 @@ package route
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,15 +25,16 @@ const (
 // diagnosticsSnapshot is the bounded, secret-free evidence bundle a diagnosis
 // is built from. Every entry carries an id the reader can cite.
 type diagnosticsSnapshot struct {
-	SchemaVersion    string             `json:"schema_version"`
-	CapturedAt       time.Time          `json:"captured_at"`
-	Window           *snapshotWindow    `json:"window,omitempty"`
-	Subjects         []snapshotSubject  `json:"subjects"`
-	Evidence         []snapshotEvidence `json:"evidence"`
-	Unavailable      []snapshotGap      `json:"unavailable"`
-	Truncated        bool               `json:"truncated"`
-	TruncatedNote    string             `json:"truncated_note,omitempty"`
-	TruncatedReasons []string           `json:"truncated_reasons,omitempty"`
+	SchemaVersion     string             `json:"schema_version"`
+	CapturedAt        time.Time          `json:"captured_at"`
+	Window            *snapshotWindow    `json:"window,omitempty"`
+	Subjects          []snapshotSubject  `json:"subjects"`
+	Evidence          []snapshotEvidence `json:"evidence"`
+	Unavailable       []snapshotGap      `json:"unavailable"`
+	TagValuesComplete *bool              `json:"tag_values_complete,omitempty"`
+	Truncated         bool               `json:"truncated"`
+	TruncatedNote     string             `json:"truncated_note,omitempty"`
+	TruncatedReasons  []string           `json:"truncated_reasons,omitempty"`
 }
 
 type snapshotWindow struct {
@@ -41,9 +43,10 @@ type snapshotWindow struct {
 }
 
 type snapshotSubject struct {
-	Kind  string `json:"kind"`
-	Name  string `json:"name"`
-	State string `json:"state,omitempty"`
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Device string `json:"device,omitempty"`
+	State  string `json:"state,omitempty"`
 }
 
 // snapshotEvidence is one observation. Values is deliberately generic: the
@@ -53,6 +56,8 @@ type snapshotEvidence struct {
 	ID         string         `json:"id"`
 	Kind       string         `json:"kind"`
 	Subject    string         `json:"subject,omitempty"`
+	Scope      string         `json:"scope"`
+	Relation   string         `json:"relation,omitempty"`
 	CapturedAt time.Time      `json:"captured_at"`
 	Values     map[string]any `json:"values"`
 	Truncated  bool           `json:"truncated,omitempty"`
@@ -117,22 +122,37 @@ func getDiagnosticsSnapshot(w http.ResponseWriter, r *http.Request) {
 		snap.Window = &snapshotWindow{Since: req.since, Until: req.until}
 	}
 
-	b := &snapshotBuilder{req: req, snap: &snap}
+	b := &snapshotBuilder{req: req, snap: &snap, eng: getEngine()}
 	b.collect()
+	w.Header().Set("Cache-Control", "no-store")
 	render(w, r, http.StatusOK, snap)
 }
 
+func snapshotSelectors(q url.Values) error {
+	for _, key := range []string{"driver", "transport", "tag"} {
+		if q.Has(key) && (len(q[key]) != 1 || strings.TrimSpace(q.Get(key)) == "") {
+			return snapshotError("expected a single nonempty " + key)
+		}
+	}
+	return nil
+}
+
 func parseSnapshotRequest(r *http.Request) (snapshotRequest, error) {
-	q := r.URL.Query()
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return snapshotRequest{}, snapshotError("invalid diagnostics query")
+	}
+	if err = snapshotSelectors(q); err != nil {
+		return snapshotRequest{}, err
+	}
 	req := snapshotRequest{
-		driver:    strings.TrimSpace(q.Get("driver")),
-		transport: strings.TrimSpace(q.Get("transport")),
-		tag:       strings.TrimSpace(q.Get("tag")),
+		driver:    q.Get("driver"),
+		transport: q.Get("transport"),
+		tag:       q.Get("tag"),
 		include:   map[string]bool{},
 		limit:     defaultEvidenceLimit,
 	}
 
-	var err error
 	if raw := strings.TrimSpace(q.Get("since")); raw != "" {
 		if req.since, err = parseSnapshotTime(raw); err != nil {
 			return req, err
@@ -199,6 +219,8 @@ func canonicalSnapshotKind(kind string) (string, bool) {
 type snapshotBuilder struct {
 	req    snapshotRequest
 	snap   *diagnosticsSnapshot
+	eng    core.Engine
+	stats  *core.EngineStats
 	added  int
 	counts map[string]int
 	bytes  int
@@ -206,106 +228,51 @@ type snapshotBuilder struct {
 
 func (b *snapshotBuilder) collect() {
 	b.collectStatuses()
+	if b.req.driver != "" || !b.req.filtered() {
+		b.collectScheduler()
+	}
+	// A transport is not a source driver. Only an explicit point selector
+	// can also request point evidence in a transport-scoped snapshot.
+	if b.req.transport == "" || b.req.driver != "" || b.req.tag != "" {
+		b.collectTagValues()
+		b.collectAlerts()
+		b.collectWriteHistory()
+	}
+	b.collectDeadLetters()
 	b.collectRules()
+	b.collectEngineStats()
 	b.collectLatency()
 	b.collectDataAge()
 	b.collectLogs()
-	b.collectScheduler()
-	b.collectTagValues()
-	b.collectAlerts()
-	b.collectDeadLetters()
-	b.collectWriteHistory()
 
 	b.finishBounds()
 }
 
 // add appends one evidence entry within the limits, reporting whether it fit.
 func (b *snapshotBuilder) add(kind, subject string, values map[string]any) bool {
-	return b.addBounded(kind, subject, values)
+	return b.addBounded(kind, subject, "", values)
 }
 
 func (b *snapshotBuilder) gap(kind, reason string) {
 	b.snap.Unavailable = append(b.snap.Unavailable, snapshotGap{Kind: kind, Reason: reason})
 }
 
-// collectStatuses reports engine totals plus the selected drivers/transports.
-func (b *snapshotBuilder) collectStatuses() {
-	if b.req.include["engine_stats"] {
-		if sp, ok := getEngine().(core.StatsProvider); ok {
-			stats := sp.Stats()
-			b.add("engine_stats", "", map[string]any{
-				"status":         string(stats.Status),
-				"uptime_sec":     int64(stats.Uptime.Seconds()),
-				"drivers":        stats.Drivers,
-				"transports":     stats.Transports,
-				"rules":          stats.Rules,
-				"total_read":     stats.TotalRead,
-				"total_publish":  stats.TotalPublish,
-				"total_errors":   stats.TotalErrors,
-				"total_dropped":  stats.TotalDropped,
-				"points_per_sec": stats.PointsPerSec,
-			})
-		} else {
-			b.gap("engine_stats", "engine does not implement StatsProvider")
-		}
-	}
+func (req *snapshotRequest) filtered() bool {
+	return req.driver != "" || req.transport != "" || req.tag != ""
+}
 
-	if b.req.include["driver_status"] {
-		if sp, ok := getEngine().(core.StatsProvider); ok {
-			stats := sp.Stats()
-			names := sortedKeys(stats.DriverStats)
-			for _, name := range names {
-				if b.req.driver != "" && name != b.req.driver {
-					continue
-				}
-				d := stats.DriverStats[name]
-				if !b.add("driver_status", d.Name, map[string]any{
-					"type":            d.Type,
-					"state":           d.State.String(),
-					"last_read":       d.LastRead,
-					"has_error":       d.LastError != "",
-					"tag_count":       d.TagCount,
-					"read_count":      d.ReadCount,
-					"error_count":     d.ErrorCount,
-					"reconnect_count": d.ReconnectCount,
-				}) {
-					break
-				}
-			}
-		} else {
-			b.gap("driver_status", "engine does not implement StatsProvider")
-		}
-	}
+func (req *snapshotRequest) matchesPoint(driver, tag string) bool {
+	return (req.driver == "" || req.driver == driver) && (req.tag == "" || req.tag == tag)
+}
 
-	if b.req.include["transport_status"] {
-		if sp, ok := getEngine().(core.StatsProvider); ok {
-			stats := sp.Stats()
-			for _, name := range sortedKeys(stats.TransportStats) {
-				if b.req.transport != "" && name != b.req.transport {
-					continue
-				}
-				t := stats.TransportStats[name]
-				values := map[string]any{
-					"type":             t.Type,
-					"state":            t.State.String(),
-					"published":        t.Published,
-					"failed":           t.Failed,
-					"received":         t.Received,
-					"last_publish":     t.LastPublish,
-					"queue_size":       t.QueueSize,
-					"dropped_commands": t.DroppedCommands,
-				}
-				if t.Delivery != nil {
-					values["delivery"] = b.deliveryEvidence(t.Delivery)
-				}
-				if !b.add("transport_status", t.Name, values) {
-					break
-				}
-			}
-		} else {
-			b.gap("transport_status", "engine does not implement StatsProvider")
-		}
+func (req *snapshotRequest) scope(kind, relation string) string {
+	if relation != "" {
+		return "related"
 	}
+	if !req.filtered() || kind == "rules" || kind == "engine_stats" || kind == "latency" || kind == "data_age" {
+		return "instance"
+	}
+	return "target"
 }
 
 type snapshotError string

@@ -59,12 +59,17 @@ func (b *snapshotBuilder) truncate(reason string) {
 	}
 }
 
-func (b *snapshotBuilder) addBounded(kind, subject string, values map[string]any) bool {
+func (b *snapshotBuilder) addBounded(kind, subject, relation string, values map[string]any) bool {
 	if !b.canAddEvidence(kind) {
 		return false
 	}
 	ev := b.newBoundedEvidence(kind, subject, values)
+	ev.Scope = b.req.scope(kind, relation)
+	ev.Relation = relation
 	if ev.Truncated {
+		if kind == "tag_value" && b.snap.TagValuesComplete != nil {
+			*b.snap.TagValuesComplete = false
+		}
 		b.truncate(kind + ": field size or shape limit")
 	}
 	return b.appendBoundedEvidence(kind, ev)
@@ -103,6 +108,20 @@ func boundEvidenceValue(ev *snapshotEvidence, key string, value any) {
 	case string:
 		ev.Values[key] = boundedEvidenceString(v)
 		ev.Truncated = ev.Truncated || ev.Values[key] != v
+	case int64:
+		if v > 1<<53-1 || v < -(1<<53-1) {
+			ev.Values[key] = strconv.FormatInt(v, 10)
+			ev.Values[key+"_encoding"] = "decimal"
+		} else {
+			ev.Values[key] = v
+		}
+	case uint64:
+		if v > 1<<53-1 {
+			ev.Values[key] = strconv.FormatUint(v, 10)
+			ev.Values[key+"_encoding"] = "decimal"
+		} else {
+			ev.Values[key] = v
+		}
 	case time.Time:
 		ev.Values[key] = v
 	case deliveryEvidence:
@@ -202,6 +221,7 @@ func evidenceSubject(ev snapshotEvidence) snapshotSubject {
 		subject.Kind = "transport"
 	case "tag_value":
 		subject.Kind = "tag"
+		subject.Device, _ = ev.Values["device"].(string)
 	default:
 		return snapshotSubject{}
 	}
@@ -224,6 +244,9 @@ func (b *snapshotBuilder) finishBounds() {
 		if len(b.snap.Evidence) == 0 {
 			b.snap.Subjects = nil
 			return
+		}
+		if b.snap.Evidence[len(b.snap.Evidence)-1].Kind == "tag_value" && b.snap.TagValuesComplete != nil {
+			*b.snap.TagValuesComplete = false
 		}
 		b.snap.Evidence = b.snap.Evidence[:len(b.snap.Evidence)-1]
 		b.snap.Subjects = b.snap.Subjects[:0]

@@ -81,7 +81,7 @@ func (s *server) sanitizeMCPValue(value any, depth int) any {
 			switch {
 			case normalized == "endpoint":
 				out[safeKey] = safeMCPEndpoint(child)
-			case normalized == "last_error" || normalized == "error":
+			case normalized == "last_error" || normalized == "error" || normalized == "compile_error":
 				if depth == 0 && normalized == "error" && protocolErrorObject(child) {
 					out[safeKey] = s.sanitizeMCPValue(child, depth+1)
 				} else {

@@ -223,7 +223,9 @@ Content-Type: application/json
 | 字段 | 类型 | 必填 | 说明 |
 |:---|:---|:---|:---|
 | `match` | string | 是 | 待试算的 match 表达式。空字符串返回 `400` |
-| `point` | object (DataPoint) | 否 | 样例数据点，结构与 `GET /tags` 返回的 `DataPoint` 一致，可直接粘贴后微调。省略时按零值 DataPoint 求值（适合只引用 `value` 的表达式） |
+| `point` | object (DataPoint) | 否 | 可只给表达式所需字段。省略时以零值数据点试算，不会读取设备 |
+
+单次与批量试算只接受一个合法的 JSON 对象，字段名区分大小写，不接受重复或未知字段。显式 `type` 必须与 `value` 类型及范围一致，例如 `uint8` 的 `256` 返回 `400`，不会变成 `0`。不指定类型时可使用有限数值、布尔或字符串；大整数请显式指定整数类型并使用可精确编码的客户端。`value: null` 仅限坏质量。`quality` 为 0、1、2，`timestamp` 使用带时区的 RFC 3339，`metadata` 只能包含字符串值。
 
 ### 响应
 
@@ -261,7 +263,7 @@ Content-Type: application/json
 
 ```json
 {
-  "error": "invalid character 'x' looking for beginning of value"
+  "error": "expected one valid JSON request"
 }
 ```
 

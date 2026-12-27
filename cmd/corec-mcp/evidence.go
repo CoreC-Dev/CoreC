@@ -17,25 +17,6 @@ type pointIdentity struct {
 	Tag    string `json:"tag"`
 }
 
-func exactTag(raw, driver, tag string) (string, bool) {
-	var body struct {
-		Tags json.RawMessage `json:"tags"`
-	}
-	var tags map[string]json.RawMessage
-	if json.Unmarshal([]byte(raw), &body) != nil || json.Unmarshal(body.Tags, &tags) != nil {
-		return "invalid tag response", true
-	}
-	point, found := tags[tag]
-	if !found {
-		return `{"tags":{}}`, false
-	}
-	var id pointIdentity
-	if json.Unmarshal(point, &id) != nil || id.Driver != driver || (id.Tag != "" && id.Tag != tag) {
-		return "inconsistent point identity", true
-	}
-	return evidenceJSON(map[string]any{"tags": map[string]json.RawMessage{tag: point}})
-}
-
 func scopedFailures(raw, driver, tag string) (string, bool) {
 	var body struct {
 		Entries json.RawMessage `json:"failed_writes"`

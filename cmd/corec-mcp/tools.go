@@ -3,8 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -12,8 +12,7 @@ import (
 )
 
 // toolDef is one MCP tool: a name, a description, and a JSON Schema for its
-// arguments. write marks control verbs that are hidden entirely in read-only
-// mode -- the listing itself is the authorization.
+// arguments. Control verbs are hidden and non-callable in read-only mode.
 type toolDef struct {
 	name        string
 	title       string
@@ -38,8 +37,8 @@ type toolMetadata struct {
 var toolMetadataByName = map[string]toolMetadata{
 	"list_drivers":         {title: "List drivers", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/drivers"}},
 	"driver_status":        {title: "Get driver status", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/drivers/{name}"}},
-	"list_tags":            {title: "List latest tag values", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/tags"}},
-	"read_tag":             {title: "Read one tag", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/tags"}},
+	"list_tags":            {title: "List latest tag values", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/tags/snapshot"}},
+	"read_tag":             {title: "Read one tag", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/tags/snapshot"}},
 	"list_alerts":          {title: "List alerts", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/alerts"}},
 	"list_paused_drivers":  {title: "List paused drivers", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/drivers/paused"}},
 	"get_configs":          {title: "Get configuration projection", danger: "none", rest: restMapping{Method: http.MethodGet, Path: "/configs/projection"}},
@@ -81,23 +80,25 @@ func (s *server) toolDefinitionSpecs() []toolDef {
 		},
 		{
 			name:        "driver_status",
-			description: "Report one driver's status: connection state, last read/error, tag count and error/reconnect counters.",
+			description: "Report one driver's status including connection state, counters and, when available, can_write, write_route and write_revision. Review the exact target and revision before requesting a write.",
 			schema:      obj(map[string]any{"name": strProp("driver name")}, []string{"name"}),
 		},
 		{
 			name:        "list_tags",
-			description: "List the latest collected values (value, type, quality, timestamp) of configured points, optionally filtered by driver or tag name substring.",
+			description: "List cached points with device, quality and timestamp. Filter by exact driver/device and tag substring. A partial snapshot (complete:false) cannot establish uniqueness or absence; cached data is not a live read.",
 			schema: obj(map[string]any{
-				"driver": strProp("optional driver name to filter by"),
-				"tag":    strProp("optional tag name substring to filter by"),
+				"driver": strProp("optional exact driver name"),
+				"device": strProp("optional exact nonblank device name"),
+				"tag":    strProp("optional tag name substring"),
 			}, nil),
 		},
 		{
 			name:        "read_tag",
-			description: "Return the latest cached value of one point on one driver.",
+			description: "Read a cached point by exact driver and tag; specify device if ambiguous. Check quality, timestamp and staleness. A partial snapshot (complete:false) cannot establish uniqueness or absence.",
 			schema: obj(map[string]any{
-				"driver": strProp("driver name"),
-				"tag":    strProp("tag (point) name"),
+				"driver": strProp("exact driver name"),
+				"device": strProp("optional exact nonblank device name"),
+				"tag":    strProp("exact tag name"),
 			}, []string{"driver", "tag"}),
 		},
 		{
@@ -136,11 +137,11 @@ func (s *server) toolDefinitionSpecs() []toolDef {
 		},
 		{
 			name:        "list_rules",
-			description: "List configured rules with their match expression, action, priority, enabled state and hit/miss counters.",
+			description: "List runtime rules with match, action, target, mirror targets, continue, priority, disabled and counters. Missing fields are unknown. Rule intent and counters do not prove delivery.",
 		},
 		{
 			name:        "failed_writes",
-			description: "List write commands that failed after all retries (dead letters), optionally filtered by driver, tag or source (engine or ingress).",
+			description: "List dead letters by driver, tag or source (engine or ingress). This is not a receipt for a particular write and cannot prove its outcome.",
 			schema: obj(map[string]any{
 				"driver": strProp("optional driver name to filter by"),
 				"tag":    strProp("optional tag name to filter by"),
@@ -162,7 +163,7 @@ func (s *server) toolDefinitionSpecs() []toolDef {
 		},
 		{
 			name:        "validate_configs",
-			description: "Dry-run a candidate configuration against CoreC's validator without applying it (POST /configs/validate). Reports valid/invalid plus a fixed error summary; detailed error text is withheld from MCP output.",
+			description: "Dry-run a configuration without applying it. Only a structured validation verdict establishes valid or invalid. A failed request is not a verdict; error details are withheld.",
 			schema: obj(map[string]any{
 				"payload": strProp("full configuration as YAML text"),
 			}, []string{"payload"}),
@@ -174,31 +175,33 @@ func (s *server) toolDefinitionSpecs() []toolDef {
 		defs = append(defs,
 			toolDef{
 				name:        "write_tag",
-				description: "Write a value to a point. The engine enforces per-tag write protection and device write pacing: a read-only point, or a write inside the pacing window, is refused with the reason rather than queued.",
+				description: "Request one reviewed write. Requires current route, complete target evidence, explicit units and the reviewed revision. MCP -allow-write is not human approval. Check outcome and request_id: confirmed is a driver acknowledgement, not readback; never automatically retry, especially if unknown.",
 				schema: obj(map[string]any{
-					"driver": strProp("driver name"),
-					"tag":    strProp("tag (point) name"),
-					"type":   strProp("data type: bool, int8, int16, int32, int64, uint8, uint16, uint32, uint64, float32, float64, string, bytes"),
-					"value":  map[string]any{"description": "value to write, matching the declared type"},
-					"raw":    map[string]any{"type": "boolean", "description": "optional: skip scale/offset inversion and write the raw device value"},
-				}, []string{"driver", "tag", "type", "value"}),
+					"driver":         strProp("exact driver name"),
+					"device":         strProp("exact nonblank device name; required for device-tag, forbidden for driver-tag"),
+					"tag":            strProp("exact tag name"),
+					"type":           strProp("data type: bool, int8, int16, int32, int64, uint8, uint16, uint32, uint64, float32, float64, string, bytes"),
+					"value":          map[string]any{"description": "typed JSON scalar; exact integer token for integers, canonical base64 for bytes"},
+					"raw":            map[string]any{"type": "boolean", "description": "true: raw device units; false: engineering units with inverse scale/offset"},
+					"write_revision": strProp("write_revision from the reviewed driver status; never substitute a newer revision"),
+				}, []string{"driver", "tag", "type", "value", "raw", "write_revision"}),
 				write: true,
 			},
 			toolDef{
 				name:        "pause_driver",
-				description: "Pause a driver's collection. The connection is kept; no data points are produced until resumed.",
+				description: "Pause future collection scheduling; in-flight reads may still complete. Requires verified driver identity. MCP refuses name-only control.",
 				schema:      obj(map[string]any{"name": strProp("driver name")}, []string{"name"}),
 				write:       true,
 			},
 			toolDef{
 				name:        "resume_driver",
-				description: "Resume a paused driver's collection.",
+				description: "Resume scheduling for a verified paused driver; this does not prove data has resumed. MCP refuses name-only control.",
 				schema:      obj(map[string]any{"name": strProp("driver name")}, []string{"name"}),
 				write:       true,
 			},
 			toolDef{
 				name:        "ack_alert",
-				description: "Acknowledge an active alert by key (the key is returned by list_alerts). Acknowledgement does not clear it; only silence for the active window does.",
+				description: "Acknowledge a verified active alert occurrence, not recovery. MCP refuses key-only control.",
 				schema:      obj(map[string]any{"key": strProp("alert key")}, []string{"key"}),
 				write:       true,
 			},
@@ -236,13 +239,42 @@ func (s *server) toolDefs() []map[string]any {
 	return out
 }
 
-func (s *server) hasTool(name string) bool {
-	for _, t := range s.toolDefs() {
-		if t["name"] == name {
-			return true
+func (s *server) findTool(name string) (toolDef, bool) {
+	for _, t := range s.toolDefinitionSpecs() {
+		if t.name == name {
+			return t, true
 		}
 	}
-	return false
+	return toolDef{}, false
+}
+
+// Check selectors before building a URL or command. A malformed optional
+// filter must not silently broaden a query.
+func (d toolDef) validate(args map[string]any) string {
+	props, _ := d.schema["properties"].(map[string]any)
+	required, _ := d.schema["required"].([]string)
+	for _, key := range required {
+		if args[key] == nil {
+			return "missing " + key
+		}
+	}
+	for key, value := range args {
+		prop, ok := props[key].(map[string]any)
+		if !ok {
+			return "unknown argument"
+		}
+		switch prop["type"] {
+		case "string":
+			if text, ok := value.(string); !ok || strings.TrimSpace(text) == "" {
+				return "invalid " + key
+			}
+		case "boolean":
+			if _, ok := value.(bool); !ok {
+				return "invalid " + key
+			}
+		}
+	}
+	return ""
 }
 
 // handleToolCall validates the envelope, then dispatches. Unknown tool names
@@ -252,23 +284,25 @@ func (s *server) handleToolCall(req rpcRequest) any {
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
+		Meta      json.RawMessage `json:"_meta"`
 	}
-	if err := json.Unmarshal(req.Params, &p); err != nil || p.Name == "" {
+	if err := jsonv2.Unmarshal(req.Params, &p, jsonv2.RejectUnknownMembers(true)); err != nil || p.Name == "" {
 		return s.fail(req.ID, codeInvalidParams, "tools/call requires name and arguments")
 	}
 	args := map[string]any{}
-	if len(p.Arguments) > 0 && string(p.Arguments) != "null" {
+	if len(p.Arguments) > 0 {
 		decoder := json.NewDecoder(bytes.NewReader(p.Arguments))
 		decoder.UseNumber()
-		if err := decoder.Decode(&args); err != nil {
-			return s.fail(req.ID, codeInvalidParams, "arguments must be an object: "+err.Error())
+		if err := decoder.Decode(&args); err != nil || args == nil {
+			return s.fail(req.ID, codeInvalidParams, "arguments must be an object")
 		}
 	}
-	if !s.hasTool(p.Name) {
+	def, ok := s.findTool(p.Name)
+	if !ok {
 		return s.fail(req.ID, codeInvalidParams, fmt.Sprintf("unknown tool %q", p.Name))
 	}
 
-	text, isErr := s.callTool(p.Name, args)
+	text, isErr := s.runTool(def, args)
 	result := map[string]any{
 		"content": []map[string]any{{"type": "text", "text": text}},
 	}
@@ -279,6 +313,21 @@ func (s *server) handleToolCall(req rpcRequest) any {
 }
 
 func (s *server) callTool(name string, args map[string]any) (string, bool) {
+	def, ok := s.findTool(name)
+	if !ok {
+		return "unknown tool " + name, true
+	}
+	return s.runTool(def, args)
+}
+
+func (s *server) runTool(def toolDef, args map[string]any) (string, bool) {
+	name := def.name
+	if why := def.validate(args); why != "" {
+		if def.write {
+			return unsent(why)
+		}
+		return name + ": " + why, true
+	}
 	switch name {
 	case "get_tags_catalog", "preview_rules_batch":
 		return s.callPreview(name, args)
@@ -301,28 +350,8 @@ func (s *server) callCoreRead(name string, args map[string]any) (string, bool) {
 		return s.get("/drivers")
 	case "driver_status":
 		return s.get("/drivers/" + url.PathEscape(argStr(args, "name")))
-	case "list_tags":
-		q := url.Values{}
-		if d := argStr(args, "driver"); d != "" {
-			q.Set("driver", d)
-		}
-		if t := argStr(args, "tag"); t != "" {
-			q.Set("tag", t)
-		}
-		return s.get("/tags" + withQuery(q))
-	case "read_tag":
-		driver, tag := argStr(args, "driver"), argStr(args, "tag")
-		if driver == "" || tag == "" {
-			return "read_tag requires non-empty driver and tag", true
-		}
-		q := url.Values{}
-		q.Set("driver", driver)
-		q.Set("tag", tag)
-		text, isErr := s.get("/tags" + withQuery(q))
-		if isErr {
-			return text, true
-		}
-		return exactTag(text, driver, tag)
+	case "list_tags", "read_tag":
+		return s.tagResults(args, name == "read_tag")
 	case "list_alerts":
 		q := url.Values{}
 		if d := argStr(args, "driver"); d != "" {
@@ -335,30 +364,6 @@ func (s *server) callCoreRead(name string, args map[string]any) (string, bool) {
 		return scopedAlerts(text, q.Get("driver"))
 	case "list_paused_drivers":
 		return s.get("/drivers/paused")
-	default:
-		return "unknown tool " + name, true
-	}
-}
-
-func (s *server) callControl(name string, args map[string]any) (string, bool) {
-	switch name {
-	case "write_tag":
-		body := map[string]any{
-			"driver": argStr(args, "driver"),
-			"tag":    argStr(args, "tag"),
-			"type":   argStr(args, "type"),
-			"value":  args["value"],
-		}
-		if v, ok := args["raw"].(bool); ok {
-			body["raw"] = v
-		}
-		return s.post("/write", body)
-	case "pause_driver":
-		return s.post("/drivers/"+url.PathEscape(argStr(args, "name"))+"/pause", nil)
-	case "resume_driver":
-		return s.post("/drivers/"+url.PathEscape(argStr(args, "name"))+"/resume", nil)
-	case "ack_alert":
-		return s.post("/alerts/ack", map[string]any{"key": argStr(args, "key")})
 	default:
 		return "unknown tool " + name, true
 	}
@@ -399,7 +404,11 @@ func (s *server) callEvidence(name string, args map[string]any) (string, bool) {
 				q.Set(key, v)
 			}
 		}
-		if limit := argInt(args, "limit"); limit > 0 {
+		if v, exists := args["limit"]; exists {
+			limit, ok := catalogLimit(v)
+			if !ok || limit > 200 {
+				return "diagnostics_snapshot requires an integer limit from 1 to 200", true
+			}
 			q.Set("limit", strconv.Itoa(limit))
 		}
 		return s.get("/diagnostics/snapshot" + withQuery(q))
@@ -407,9 +416,6 @@ func (s *server) callEvidence(name string, args map[string]any) (string, bool) {
 	return "unknown tool " + name, true
 }
 
-// callConfig answers the config-inspection verbs: read the running config as
-// YAML, or dry-run a candidate through the server's validator. Applying
-// changes is not exposed.
 func (s *server) callConfig(name string, args map[string]any) (string, bool) {
 	switch name {
 	case "get_configs":
@@ -424,60 +430,15 @@ func (s *server) callConfig(name string, args map[string]any) (string, bool) {
 		}
 		return s.get(path)
 	case "validate_configs":
-		payload := argStr(args, "payload")
-		if payload == "" {
-			return "validate_configs requires a non-empty payload", true
-		}
-		// Dry run: the server parses and checks but keeps no copy. An INVALID
-		// config comes back as 400 {"error":...,"valid":false} -- that is this
-		// tool's result, not this tool failing. post() marks every non-2xx as
-		// isErr, which would make the agent retry a config it should fix, so a
-		// 400 is downgraded to a plain answer carrying the validation verdict;
-		// the stdio egress sanitizer replaces free-form error detail. Any
-		// other status (401/429/5xx) stays in the error channel: those are "the
-		// call did not happen", not "here is your verdict".
-		text, bad := s.post("/configs/validate", map[string]any{"payload": payload})
-		if bad && strings.HasPrefix(text, "HTTP 400") {
-			return text, false
-		}
-		return text, bad
+		body, _ := json.Marshal(map[string]string{"payload": argStr(args, "payload")})
+		return validationVerdict(s.exchange(http.MethodPost, "/configs/validate", body))
 	}
 	return "unknown tool " + name, true
 }
 
-// argInt accepts the lossless JSON number used at the MCP boundary.
-func argInt(args map[string]any, key string) int {
-	switch v := args[key].(type) {
-	case float64:
-		return int(v)
-	case int:
-		return v
-	case json.Number:
-		n, err := v.Int64()
-		if err != nil {
-			return 0
-		}
-		return int(n)
-	default:
-		return 0
-	}
-}
-
 func argStr(args map[string]any, key string) string {
-	v, ok := args[key]
-	if !ok || v == nil {
-		return ""
-	}
-	switch t := v.(type) {
-	case string:
-		return t
-	default:
-		b, err := json.Marshal(t)
-		if err != nil {
-			return ""
-		}
-		return string(b)
-	}
+	text, _ := args[key].(string)
+	return text
 }
 
 func withQuery(q url.Values) string {
@@ -488,53 +449,5 @@ func withQuery(q url.Values) string {
 }
 
 func (s *server) get(path string) (string, bool) {
-	req, err := http.NewRequest(http.MethodGet, s.base+path, http.NoBody)
-	if err != nil {
-		return err.Error(), true
-	}
-	return s.do(req)
-}
-
-func (s *server) post(path string, body any) (string, bool) {
-	var rdr io.Reader = http.NoBody
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return err.Error(), true
-		}
-		rdr = bytes.NewReader(b)
-	}
-	req, err := http.NewRequest(http.MethodPost, s.base+path, rdr)
-	if err != nil {
-		return err.Error(), true
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	return s.do(req)
-}
-
-// do performs one authenticated request. Non-2xx responses retain their HTTP
-// status and validation shape; the stdio egress sanitizer withholds free-form
-// error details while preserving the distinction between client and server
-// failures.
-func (s *server) do(req *http.Request) (string, bool) {
-	req.Header.Set("Authorization", "Bearer "+s.secret)
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return "request failed: " + err.Error(), true
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return "read response failed: " + err.Error(), true
-	}
-	text := strings.TrimSpace(string(body))
-	if text == "" {
-		text = "(empty body)"
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Sprintf("HTTP %d %s: %s", resp.StatusCode, http.StatusText(resp.StatusCode), text), true
-	}
-	return text, false
+	return s.exchange(http.MethodGet, path, nil).result()
 }
