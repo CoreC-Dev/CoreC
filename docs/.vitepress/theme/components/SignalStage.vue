@@ -9,7 +9,7 @@ const channels = [
   { label: '温度', name: 'temperature', unit: '°C', min: 20, max: 30, values: [21.6,22.4,22.1,23.4,23.5,25.8,25.5,24.2,24.5,23.4,23.8,24.3,26.4,26.1,27.8,27.2,26.3,26.6,24.8,25.1,23.2,23.7,24.1,26.4,25.8,27,28.2,26.7,26.9,25.6,24.8] },
   { label: '压力', name: 'pressure', unit: 'kPa', min: 130, max: 150, values: [145,143,144,140,139,137,138,135,136,138,137,140,143,142,144,145,142,141,140,137,138,134,136,139,141,139,141,144,145,141,142] },
   { label: '转速', name: 'speed', unit: 'rpm', min: 800, max: 1600, values: [940,950,1000,1080,1080,1200,1220,1200,1200,1300,1280,1100,980,980,980,1000,1180,1180,1250,1250,1400,1480,1480,1480,1500,1520,1500,1480,1500,1500,1500] },
-].map(item => ({ ...item, points: samples(item.values, item.min, item.max) }))
+].map((item, index) => ({ ...item, index, points: samples(item.values, item.min, item.max) }))
 const selected = ref(0)
 const channel = computed(() => channels[selected.value])
 const lastIndex = channels[0].points.length - 1
@@ -215,7 +215,7 @@ onUnmounted(() => dispose?.())
     </div>
     <div id="dashboard" tabindex="-1" @focus="showcase?.focus({ preventScroll: true })"/>
   </section>
-  <slot :sample="sample"/>
+  <slot :sample="sample" :channel="channel" :cursor="cursor"/>
 </template>
 
 <style scoped src="./signal.css"></style>

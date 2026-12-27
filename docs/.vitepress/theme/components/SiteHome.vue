@@ -2,6 +2,8 @@
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useData, withBase } from 'vitepress'
 import SignalStage from './SignalStage.vue'
+import ProtocolFlow from './ProtocolFlow.vue'
+import RuleTuner from './RuleTuner.vue'
 import DeliveryDemo from './DeliveryDemo.vue'
 import Icon from './SiteIcon.vue'
 
@@ -10,12 +12,15 @@ const repo = 'https://github.com/CoreC-Dev/CoreC'
 const sections = [
   { id: 'overview', name: '概览' },
   { id: 'dashboard', name: '控制台' },
-  { id: 'engine', name: '工作原理' },
+  { id: 'engine', name: '协议接入' },
+  { id: 'chain', name: '链式核心' },
+  { id: 'rules', name: '规则引擎' },
   { id: 'resources', name: '文档' },
 ]
 const resources = [
   { name: '使用指南', text: '接入你的第一台设备', link: 'guide/introduction' },
   { name: '配置参考', text: '驱动、点位、传输和规则', link: 'config/global' },
+  { name: '数据读写', text: '写入前检查点位写保护和数据类型', link: 'api/data' },
   { name: 'API 参考', text: 'REST 和 WebSocket', link: 'api/overview' },
   { name: '架构设计', text: '从采集调度到数据分发', link: 'architecture/overview' },
   { name: 'MCP 服务', text: '让助手查询点位和告警，默认只读', link: 'guide/mcp' },
@@ -98,24 +103,10 @@ onUnmounted(() => {
     </header>
 
     <main>
-      <SignalStage v-slot="{ sample }">
-        <section id="engine" tabindex="-1" aria-labelledby="engine-title">
-          <div class="site-width principle">
-            <h2 class="site-title" id="engine-title">
-              寄存器里是 {{ Math.round(sample.value * 10) }}。<br/>
-              换算后是 <span>{{ sample.value }} {{ sample.unit }}</span>。
-            </h2>
-            <div>
-              <p class="site-body">CoreC 通过 Modbus、Siemens S7 或 OPC UA 读取设备数据。这个模拟点位配置了 0.1 的换算系数。</p>
-              <p class="site-body">在 YAML 里设好采集间隔和告警条件，用 MQTT 或 HTTP 发送读数。写回设备前，CoreC 会检查点位的写保护和数据类型。</p>
-              <div class="site-actions">
-                <a class="text-link" :href="docs('config/drivers')">点位配置 <Icon name="arrow"/></a>
-                <a class="text-link" :href="docs('api/data')">读写接口 <Icon name="arrow"/></a>
-              </div>
-            </div>
-          </div>
-          <DeliveryDemo v-bind="sample"/>
-        </section>
+      <SignalStage v-slot="{ sample, channel, cursor }">
+        <ProtocolFlow :sample="sample" :index="channel.index"/>
+        <RuleTuner :channel="channel" :cursor="cursor" :time="sample.time"/>
+        <DeliveryDemo v-bind="sample"/>
       </SignalStage>
 
       <section id="resources" tabindex="-1" aria-labelledby="docs-title">
