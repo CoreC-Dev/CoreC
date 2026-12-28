@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -47,7 +48,9 @@ type exprNode interface {
 
 // exprLangNode wraps a compiled expr-lang/expr program.
 type exprLangNode struct {
-	program *vm.Program
+	program    *vm.Program
+	guard      matchGuard
+	exposesEnv bool
 
 	// errCount/errAt track evaluation failures for RuleStat exposure.
 	errCount atomic.Uint64
@@ -59,8 +62,11 @@ type exprLangNode struct {
 }
 
 func (n *exprLangNode) eval(point core.DataPoint) bool {
-	env := pointEnv(point)
-	result, err := expr.Run(n.program, env)
+	return n.run(&vm.VM{}, pointEnv(point))
+}
+
+func (n *exprLangNode) run(machine *vm.VM, env map[string]any) bool {
+	result, err := machine.Run(n.program, env)
 	if err != nil {
 		n.recordError(err)
 		return false
@@ -214,7 +220,11 @@ func compileExpr(exprStr string) (exprNode, error) {
 		return nil, fmt.Errorf("compile expression %q (translated: %q): %w", exprStr, translated, err)
 	}
 
-	return &exprLangNode{program: program}, nil
+	// $env can pass the entire map to a callable value. Such programs
+	// always get a private environment, even on a single point.
+	n := &exprLangNode{program: program, exposesEnv: slices.Contains(program.Bytecode, vm.OpLoadEnv)}
+	n.guard.collect(program.Node())
+	return n, nil
 }
 
 // allNode matches everything.

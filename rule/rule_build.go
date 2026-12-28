@@ -3,7 +3,6 @@ package rule
 import (
 	"fmt"
 	"log/slog"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -97,9 +96,6 @@ func (e *Engine) SetRules(configs []core.RuleConfig) error {
 		return rules[i].Priority() < rules[j].Priority()
 	})
 
-	// Wrap each rule with statistics wrapper. seq records the position
-	// in the sorted list so the matcher can tie-break equal priorities
-	// by configuration order.
 	wrapped := make([]core.Rule, len(rules))
 	for i, r := range rules {
 		w := newRuleWrapper(r)
@@ -107,30 +103,8 @@ func (e *Engine) SetRules(configs []core.RuleConfig) error {
 		wrapped[i] = w
 	}
 
-	// Build driver index: rules with a detectable driver filter go into
-	// per-driver buckets; all others (ALL rules, complex expressions,
-	// rule-set/sub-rule refs) go into universalRules. Both lists inherit
-	// the priority sort from the rules slice.
-	driverIndex := make(map[string][]core.Rule)
-	var universalRules []core.Rule
-	for _, w := range wrapped {
-		df := ""
-		if f, ok := w.(core.RuleWrapper); ok {
-			if inner, ok2 := f.Unwrap().(driverFilterer); ok2 {
-				df = inner.DriverFilter()
-			}
-		}
-		if df != "" {
-			driverIndex[df] = append(driverIndex[df], w)
-		} else {
-			universalRules = append(universalRules, w)
-		}
-	}
-
 	e.mu.Lock()
 	e.rules = wrapped
-	e.driverIndex = driverIndex
-	e.universalRules = universalRules
 	e.mu.Unlock()
 
 	slog.Info("rules updated", "count", len(rules))
@@ -268,24 +242,16 @@ func newRule(cfg core.RuleConfig, providers map[string]core.RuleProvider, subEng
 
 // simpleRule is a basic rule implementation using expression matching.
 type simpleRule struct {
-	name         string
-	matchExpr    string
-	action       core.Action
-	target       string
-	targets      []string
-	priority     int
-	expr         exprNode
-	transform    *core.TransformConfig
-	driverFilter string // extracted driver name if match is driver-scoped; "" otherwise
-	continue_    bool   // if true, keep evaluating lower-priority rules after this match
+	name      string
+	matchExpr string
+	action    core.Action
+	target    string
+	targets   []string
+	priority  int
+	expr      exprNode
+	transform *core.TransformConfig
+	continue_ bool // if true, keep evaluating lower-priority rules after this match
 }
-
-// driverFilterRe detects a top-level driver equality constraint at the
-// start of a match expression, e.g. "driver == 'plc'" or
-// "driver == 'plc' && tag =~ 'temp.*'". Rules with such a constraint
-// can only match data points from that driver, so the engine can skip
-// them for data points from other drivers.
-var driverFilterRe = regexp.MustCompile(`(?i)^\s*driver\s*==\s*['"]([^'"]+)['"]\s*(?:&&|$)`)
 
 func newSimpleRule(cfg core.RuleConfig) (*simpleRule, error) {
 	action, err := parseAction(cfg.Action)
@@ -299,15 +265,14 @@ func newSimpleRule(cfg core.RuleConfig) (*simpleRule, error) {
 	}
 
 	r := &simpleRule{
-		name:         cfg.Name,
-		matchExpr:    strings.TrimSpace(cfg.Match),
-		action:       action,
-		target:       cfg.Target,
-		targets:      targets,
-		priority:     cfg.Priority,
-		transform:    cfg.Transform,
-		driverFilter: extractDriverFilter(cfg.Match),
-		continue_:    cfg.Continue,
+		name:      cfg.Name,
+		matchExpr: strings.TrimSpace(cfg.Match),
+		action:    action,
+		target:    cfg.Target,
+		targets:   targets,
+		priority:  cfg.Priority,
+		transform: cfg.Transform,
+		continue_: cfg.Continue,
 	}
 
 	// Compile expression (ALL is handled separately at eval time)
@@ -322,27 +287,13 @@ func newSimpleRule(cfg core.RuleConfig) (*simpleRule, error) {
 	return r, nil
 }
 
-// extractDriverFilter returns the driver name if the match expression
-// has a top-level driver == 'name' constraint, or "" otherwise. This
-// is a conservative heuristic: only expressions where driver equality
-// appears at the start (optionally followed by &&) are recognized.
-// Complex expressions like "tag =~ 'x' && driver == 'y'" return "",
-// meaning the rule is treated as universal and evaluated for all drivers.
-func extractDriverFilter(matchExpr string) string {
-	if strings.EqualFold(matchExpr, "ALL") {
-		return ""
-	}
-	m := driverFilterRe.FindStringSubmatch(matchExpr)
-	if len(m) > 1 {
-		return m[1]
+// DriverFilter returns a required driver name, or "" if not known.
+func (r *simpleRule) DriverFilter() string {
+	if n, ok := r.expr.(*exprLangNode); ok {
+		return n.guard.driver
 	}
 	return ""
 }
-
-// DriverFilter returns the driver name this rule is scoped to, or "" if
-// the rule can match data points from any driver. Used by the engine to
-// build a driver index for faster matching.
-func (r *simpleRule) DriverFilter() string { return r.driverFilter }
 
 func (r *simpleRule) Match(point core.DataPoint) bool {
 	expr := r.matchExpr
