@@ -73,8 +73,8 @@ onMounted(() => {
     height = screen.clientHeight
     start = root.getBoundingClientRect().top + window.scrollY
     distance = Math.max(1, root.offsetHeight - height)
-    // Only the translucent ribbon is rasterized; its target trace and type stay vector.
-    const ratio = Math.min(1.5, devicePixelRatio || 1, Math.sqrt(440_000 / (width * height)))
+    // Limit the backing store to 4K, including when moving between displays.
+    const ratio = Math.min(Math.max(1, window.devicePixelRatio), Math.sqrt(8_294_400 / (width * height)))
     const w = Math.round(width * ratio), h = Math.round(height * ratio)
     if (surface.width !== w || surface.height !== h) {
       surface.width = w
@@ -142,6 +142,13 @@ onMounted(() => {
   function steer(event: PointerEvent) {
     if (!props.paused && width && progress < .72 && event.pointerType === 'mouse') target = (event.clientX / width - .5) * 1.6
   }
+  let density: MediaQueryList
+  function watchDensity() {
+    density = matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
+    density.addEventListener('change', watchDensity, { once: true })
+    resize()
+  }
+  watchDensity()
   const observer = new ResizeObserver(resize)
   observer.observe(screen)
   observer.observe(graph)
@@ -160,6 +167,7 @@ onMounted(() => {
     stopWatch()
     observer.disconnect()
     visibility.disconnect()
+    density.removeEventListener('change', watchDensity)
     media.removeEventListener('change', preference)
     window.removeEventListener('scroll', refresh)
     document.removeEventListener('visibilitychange', refresh)

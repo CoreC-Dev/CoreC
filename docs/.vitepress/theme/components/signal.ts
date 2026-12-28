@@ -38,7 +38,7 @@ export function paintSignal(ctx: CanvasRenderingContext2D, width: number, height
   const count = values.length - 1
   // Keep each sample on an actual vertex. A stable subdivision avoids changing
   // the silhouette by a few pixels every time a gesture crosses a size step.
-  const segments = count * Math.max(2, Math.ceil(width / (count * 14)))
+  const segments = count * Math.max(3, Math.ceil(width / (count * 8)))
   const strands = compact ? 24 : 30
   const unit = Math.min(1.3, Math.max(.68, width / 1400))
   const spectrum = ctx.createLinearGradient(x0, 0, x0 + w, 0)
@@ -69,13 +69,15 @@ export function paintSignal(ctx: CanvasRenderingContext2D, width: number, height
     ctx.globalAlpha = 1
   }
   if (!flow) return
-  // Draw a single alpha mask, then apply the spectrum once. Filling between
-  // adjacent contours replaces dozens of overlapping, wide gradient strokes.
+  // Draw hairlines and the bands between them directly in the same spectrum.
+  // The stroke stays at least half a CSS pixel wide on high-density displays.
   const edge = new Float32Array(segments + 1)
   const row = new Float32Array(segments + 1)
   const lights: number[] = []
-  ctx.strokeStyle = ctx.fillStyle = '#fff'
-  ctx.lineWidth = Math.min(.85, unit) / ctx.getTransform().a
+  const density = ctx.getTransform().a
+  const contrast = Math.min(1.4, Math.sqrt(density))
+  ctx.strokeStyle = ctx.fillStyle = spectrum
+  ctx.lineWidth = Math.min(unit, Math.max(.5, 1 / density))
   for (let j = 0; j <= strands; j++) {
     const z = j / strands
     const glint = Math.pow(Math.cos(z * 10 + time * .55), 8)
@@ -84,7 +86,7 @@ export function paintSignal(ctx: CanvasRenderingContext2D, width: number, height
       row[i] = curve(i, z)
       ctx.lineTo(positions[i].px, row[i])
     }
-    ctx.globalAlpha = (.35 + glint * .63) * flow * (dark ? .68 : 1)
+    ctx.globalAlpha = Math.min(1, (.35 + glint * .63) * contrast) * flow * (dark ? .68 : 1)
     ctx.stroke()
     if (j % 6 === 0) {
       if (j) {
@@ -100,11 +102,6 @@ export function paintSignal(ctx: CanvasRenderingContext2D, width: number, height
       lights.push(x0 + w * at / segments, row[i] + (row[i + 1] - row[i]) * (at - i))
     }
   }
-  ctx.globalAlpha = 1
-  ctx.globalCompositeOperation = 'source-in'
-  ctx.fillStyle = spectrum
-  ctx.fillRect(x0, 0, w, height)
-  ctx.globalCompositeOperation = 'source-over'
   ctx.globalAlpha = flow
   ctx.fillStyle = '#fff'
   for (let i = 0; i < lights.length; i += 2) {

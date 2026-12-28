@@ -8,6 +8,7 @@ import ControlFlow from './ControlFlow.vue'
 import DeliveryDemo from './DeliveryDemo.vue'
 import Icon from './SiteIcon.vue'
 import { useHomeMotion } from './homeMotion'
+import { settleWheel } from './wheel'
 
 const home = ref<HTMLElement>()
 const { paused, playing, logo } = useHomeMotion(home)
@@ -70,6 +71,7 @@ function closeOutside(event: Event) {
 let landmarks: HTMLElement[] = []
 let starts: number[] = []
 let sizes: ResizeObserver | undefined
+let stopWheel: (() => void) | undefined
 function measureSections() {
   const y = window.scrollY
   starts = landmarks.map(node => node.getBoundingClientRect().top + y)
@@ -102,6 +104,7 @@ onMounted(() => {
       target.scrollIntoView({ behavior: 'instant' })
     }
     measureSections()
+    stopWheel = settleWheel(landmarks, header.value, home.value!.querySelector('footer')!)
     ready.value = true
   }))
   measureSections()
@@ -111,6 +114,7 @@ onMounted(() => {
   document.addEventListener('focusin', closeOutside)
 })
 onUnmounted(() => {
+  stopWheel?.()
   sizes?.disconnect()
   menuMedia.removeEventListener('change', resizeMenu)
   window.removeEventListener('scroll', sizes ? syncSection : measureSections)

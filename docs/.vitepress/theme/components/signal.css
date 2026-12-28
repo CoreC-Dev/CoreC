@@ -11,11 +11,11 @@
 canvas { display: none; z-index: 2; }
 .hero-copy { position: absolute; z-index: 3; top: 37%; width: fit-content; max-width: 100%; inset-inline: 0; margin: auto; transform: translateY(-50%); }
 .hero-copy .mantra { justify-content: center; margin-bottom: clamp(.8rem, 2.1svh, 1.65rem); }
-h1 span { color: var(--accent); }
+h1 span { color: var(--accent); letter-spacing: normal; }
 @supports (background-clip: text) {
   h1 span { background: linear-gradient(146deg, var(--bright) 10%, var(--accent) 80%); background-clip: text; color: transparent; }
 }
-h1 { font-size: clamp(6.6rem, min(12.2vw, 18.5svh), 15rem); font-weight: 650; line-height: 1; letter-spacing: -.042em; padding-right: .042em; }
+h1 { font-size: clamp(6.6rem, min(12.2vw, 18.5svh), 15rem); font-weight: 650; line-height: 1; letter-spacing: -.042em; }
 .hero-copy p { font-size: clamp(1.32rem, min(2vw, 3.45svh), 2.25rem); font-weight: 510; line-height: 1.45; margin-top: .67em; }
 .promise { display: block; margin: .72em auto 0; color: var(--body); font-size: clamp(.94rem, 1.18vw, 1.17rem); line-height: 1.75; text-wrap: balance; }
 .promise span { display: inline-block; }
