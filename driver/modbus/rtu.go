@@ -23,10 +23,7 @@ type ModbusRTUDriver struct {
 
 // NewModbusRTUDriver creates a new Modbus RTU driver from configuration.
 func NewModbusRTUDriver(config core.DriverConfig) (core.Driver, error) {
-	d := &ModbusRTUDriver{
-		tags:  make(map[string]core.TagConfig),
-		addrs: make(map[string]addrInfo),
-	}
+	d := &ModbusRTUDriver{}
 	d.SetInitFunc(d.Init)
 	d.SetConnectFunc(d.connect)
 	return d, nil
@@ -64,7 +61,7 @@ func (d *ModbusRTUDriver) Init(ctx context.Context, config core.DriverConfig) er
 		"parity", parityString(d.parity),
 		"stop-bits", d.stopBits,
 		"slave-id", d.slaveID,
-		"tags", len(d.tags),
+		"tags", len(d.index.tags),
 	)
 
 	return nil
