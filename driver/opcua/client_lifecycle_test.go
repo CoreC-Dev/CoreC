@@ -68,11 +68,8 @@ func TestNewOPCUADriver(t *testing.T) {
 	if d.client != nil {
 		t.Error("expected nil client before Start")
 	}
-	if d.tags == nil || d.nodeIDs == nil {
-		t.Error("tags/nodeIDs maps should be initialized, not nil")
-	}
-	if len(d.tags) != 0 || len(d.nodeIDs) != 0 {
-		t.Errorf("expected empty tag maps, got tags=%d nodeIDs=%d", len(d.tags), len(d.nodeIDs))
+	if d.tags == nil || len(d.tags) != 0 {
+		t.Errorf("expected an empty tag index, got %v", d.tags)
 	}
 
 	// The subscription channel must be ready (buffered) with the default size.
@@ -203,20 +200,22 @@ func TestInitConfigParsing(t *testing.T) { //nolint:gocyclo // exhaustive config
 	}
 
 	// Tags and parsed NodeIDs.
-	if len(d.tags) != 2 || len(d.nodeIDs) != 2 {
-		t.Fatalf("expected 2 tags/nodeIDs, got tags=%d nodeIDs=%d", len(d.tags), len(d.nodeIDs))
+	if len(d.tags) != 2 {
+		t.Fatalf("expected 2 tags with NodeIDs, got %d", len(d.tags))
 	}
-	speedID, ok := d.nodeIDs["speed"]
-	if !ok {
+	speed, ok := d.tags["speed"]
+	if !ok || speed.node.NodeID == nil {
 		t.Fatal("missing nodeID for tag 'speed'")
 	}
+	speedID := speed.node.NodeID
 	if speedID.Namespace() != 2 || speedID.StringID() != "Conveyor.Speed" {
 		t.Errorf("speed nodeID = ns=%d;s=%s", speedID.Namespace(), speedID.StringID())
 	}
-	countID, ok := d.nodeIDs["count"]
-	if !ok {
+	count, ok := d.tags["count"]
+	if !ok || count.node.NodeID == nil {
 		t.Fatal("missing nodeID for tag 'count'")
 	}
+	countID := count.node.NodeID
 	if countID.Namespace() != 1 || countID.IntID() != 1001 {
 		t.Errorf("count nodeID = ns=%d;i=%d", countID.Namespace(), countID.IntID())
 	}
@@ -534,13 +533,14 @@ func TestRestart(t *testing.T) {
 		if d.endpoint != "opc.tcp://127.0.0.1:4841" {
 			t.Errorf("endpoint after restart = %q, want 4841", d.endpoint)
 		}
-		if len(d.nodeIDs) != 1 {
-			t.Fatalf("expected 1 nodeID after restart, got %d", len(d.nodeIDs))
+		if len(d.tags) != 1 {
+			t.Fatalf("expected 1 nodeID after restart, got %d", len(d.tags))
 		}
-		nodeID, ok := d.nodeIDs["tag1"]
-		if !ok {
+		tag, ok := d.tags["tag1"]
+		if !ok || tag.node.NodeID == nil {
 			t.Fatal("missing nodeID for tag 'tag1' after restart")
 		}
+		nodeID := tag.node.NodeID
 		if nodeID.Namespace() != 3 || nodeID.StringID() != "Reactor.Temp" {
 			t.Errorf("tag1 nodeID = ns=%d;s=%s, want ns=3;s=Reactor.Temp", nodeID.Namespace(), nodeID.StringID())
 		}
