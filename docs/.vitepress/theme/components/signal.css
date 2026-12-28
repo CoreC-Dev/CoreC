@@ -9,10 +9,12 @@
 .dark .intro::before { opacity: .25; }
 .poster, canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 canvas { display: none; z-index: 2; }
-.hero-copy { position: absolute; z-index: 3; top: 35.5%; width: 100%; transform: translateY(-50%); }
-h1 { font-size: clamp(6.6rem, min(12.2vw, 20svh), 15rem); font-weight: 650; line-height: 1; letter-spacing: -.042em; padding-right: .042em; }
+.hero-copy { position: absolute; z-index: 3; top: 36%; width: 100%; transform: translateY(-50%); }
+h1 { font-size: clamp(6.6rem, min(12.2vw, 18.5svh), 15rem); font-weight: 650; line-height: 1; letter-spacing: -.042em; padding-right: .042em; }
 .hero-copy p { font-size: clamp(1.32rem, min(2vw, 3.45svh), 2.25rem); font-weight: 510; line-height: 1.45; margin-top: .67em; }
-.hero-copy .site-actions { justify-content: center; margin-top: clamp(1.65rem, 3.7svh, 3.25rem); }
+.promise { display: block; margin: .72em auto 0; color: var(--body); font-size: clamp(.94rem, 1.18vw, 1.17rem); line-height: 1.75; text-wrap: balance; }
+.promise span { display: inline-block; }
+.hero-copy .site-actions { justify-content: center; margin-top: clamp(1.4rem, 3.3svh, 3rem); }
 .hero-controls { position: absolute; inset: auto 0 4%; display: flex; align-items: center; justify-content: center; z-index: 3; }
 .motion-control { position: absolute; left: 0; display: none; border: 1px solid var(--line); }
 .motion-control:hover { background: var(--tint); }
@@ -64,7 +66,8 @@ h1 { font-size: clamp(6.6rem, min(12.2vw, 20svh), 15rem); font-weight: 650; line
 @media (prefers-reduced-motion: no-preference) {
   .hero-copy > * { animation: enter .96s var(--ease) backwards; }
   .hero-copy p { animation-delay: .09s; }
-  .hero-copy .site-actions { animation-delay: .16s; }
+  .promise { animation-delay: .14s; }
+  .hero-copy .site-actions { animation-delay: .21s; }
   .trace { animation: write .55s var(--ease) both; }
   .enhanced:not(.paused) .scroll-cue svg { animation: bob 2.2s ease-in-out infinite; }
 }
@@ -97,10 +100,12 @@ h1 { font-size: clamp(6.6rem, min(12.2vw, 20svh), 15rem); font-weight: 650; line
   .hero-copy { top: 33%; }
 }
 @media (max-width: 710px) {
-  .hero-copy { top: 34%; }
+  .hero-copy { top: 35%; }
+  .promise { width: 90%; font-size: .91rem; }
+  .promise span { display: block; }
   h1 { font-size: clamp(5.1rem,22vw,7.6rem); }
   .hero-copy p { font-size: clamp(1.06rem,4.95vw,1.4rem); }
-  .poster { height: 50%; top: 38%; }
+  .poster { height: 47%; top: 41%; }
   .hero-controls { bottom: 4.5%; }
   .scroll-cue { font-size: .8rem; gap: .5rem; }
   .motion-control { width: 36px; height: 36px; }
