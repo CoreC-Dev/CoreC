@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -105,8 +106,8 @@ func (t *scaleMockTransport) Name() string                        { return t.nam
 func (t *scaleMockTransport) Type() string                        { return "scale-mock" }
 func (t *scaleMockTransport) Status() core.TransportStatus        { return t.status }
 
-// runScaleTest 运行一次全链路规模测试，返回性能指标。
-func runScaleTest(numDrivers, tagsPerDriver int, interval, duration time.Duration) scaleResult {
+func runScaleTest(b *testing.B, numDrivers, tagsPerDriver int, interval time.Duration) scaleResult {
+	b.Helper()
 	driverType := fmt.Sprintf("scale-mock-%dx%d", numDrivers, tagsPerDriver)
 	core.RegisterDriver(driverType, func(config core.DriverConfig) (core.Driver, error) {
 		tags := make([]string, tagsPerDriver)
@@ -152,54 +153,76 @@ func runScaleTest(numDrivers, tagsPerDriver int, interval, duration time.Duratio
 		},
 	}
 
-	eng := New()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	if err := eng.Start(ctx, cfg); err != nil {
-		panic(fmt.Sprintf("engine start failed: %v", err))
+	ce := New().(*CoreCEngine)
+	started := time.Now()
+	if err := ce.Start(b.Context(), cfg); err != nil {
+		b.Fatalf("engine start failed: %v", err)
 	}
+	bus := ce.processing.dataBus
 
-	time.Sleep(duration)
-
-	stats := eng.Stats()
-	// Capture push drops, subscriber drops, and in-flight before Stop
-	ce := eng.(*CoreCEngine)
-	pushDropped := uint64(ce.processing.dataBus.PushDropped())
-	subDropped := uint64(ce.processing.dataBus.Dropped())
-	inFlight := uint64(len(ce.processing.dataBus.Channel()))
-
-	eng.Stop()
-
-	totalTags := numDrivers * tagsPerDriver
-	elapsed := stats.Uptime.Seconds()
-	pointsPerSec := float64(0)
-	if elapsed > 0 {
-		pointsPerSec = float64(stats.TotalRead) / elapsed
+	// Active deltas can straddle in-flight batches. Only the start-through-drain
+	// totals reconcile across stages.
+	time.Sleep(interval + interval/2)
+	activeStart := time.Now()
+	readBefore := ce.stats.totalRead.Load()
+	confirmedBefore := tr.published.Load()
+	dropsBefore := bus.PushDropped() + bus.HighPriorityPushDropped()
+	for b.Loop() {
+		time.Sleep(5 * interval)
 	}
-	publishedPerSec := float64(0)
-	if elapsed > 0 {
-		publishedPerSec = float64(tr.published.Load()) / elapsed
-	}
-
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
+	goroutines := runtime.NumGoroutine()
+	activeRead := ce.stats.totalRead.Load() - readBefore
+	activeConfirmed := tr.published.Load() - confirmedBefore
+	activeDrops := bus.PushDropped() + bus.HighPriorityPushDropped() - dropsBefore
+	activeEnd := time.Now()
+
+	// Freeze producers, then let the single-target, non-batched route settle.
+	scheduler := ce.lifecycle.scheduler
+	scheduler.cancel()
+	scheduler.wg.Wait()
+	mainDrops := uint64(bus.PushDropped())
+	priorityDrops := uint64(bus.HighPriorityPushDropped())
+	read := ce.stats.totalRead.Load()
+	deadline := time.Now().Add(5 * time.Second)
+	for ce.stats.totalPublish.Load()+mainDrops+priorityDrops < read && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	drained := time.Now()
+	var overruns uint64
+	for _, health := range scheduler.Health() {
+		overruns += health.OverrunsTotal
+	}
+	stats := ce.Stats()
+	confirmed := uint64(tr.published.Load())
+	_, _, ageSum, ageCount := ce.stats.labeled.globalAge.Snapshot()
+	avgAgeMs := ageSum * 1000 / float64(max(ageCount, 1))
+	if err := ce.Stop(); err != nil {
+		b.Fatal(err)
+	}
 
 	return scaleResult{
 		numDrivers:      numDrivers,
 		tagsPerDriver:   tagsPerDriver,
-		totalTags:       totalTags,
+		totalTags:       numDrivers * tagsPerDriver,
 		interval:        interval,
-		duration:        duration,
+		startup:         activeStart.Sub(started),
+		active:          activeEnd.Sub(activeStart),
+		drain:           drained.Sub(activeEnd),
+		activeRead:      activeRead,
+		activeConfirmed: uint64(activeConfirmed),
+		activeDrops:     uint64(activeDrops),
 		totalRead:       stats.TotalRead,
 		totalPublish:    stats.TotalPublish,
-		totalDropped:    subDropped,
-		pointsPerSec:    pointsPerSec,
-		publishedPerSec: publishedPerSec,
-		allocMB:         float64(m.Alloc) / 1024 / 1024,
-		goroutines:      runtime.NumGoroutine(),
-		pushDropped:     pushDropped,
-		inFlight:        inFlight,
+		confirmed:       confirmed,
+		mainDrops:       mainDrops,
+		priorityDrops:   priorityDrops,
+		subscriberDrops: uint64(bus.Dropped()),
+		avgAgeMs:        avgAgeMs,
+		overruns:        overruns,
+		heapMiB:         float64(m.HeapAlloc) / (1 << 20),
+		goroutines:      goroutines,
 	}
 }
 
@@ -208,44 +231,62 @@ type scaleResult struct {
 	tagsPerDriver   int
 	totalTags       int
 	interval        time.Duration
-	duration        time.Duration
+	startup         time.Duration
+	active          time.Duration
+	drain           time.Duration
+	activeRead      uint64
+	activeConfirmed uint64
+	activeDrops     uint64
 	totalRead       uint64
 	totalPublish    uint64
-	totalDropped    uint64
-	pointsPerSec    float64
-	publishedPerSec float64
-	avgLatencyMs    float64
+	confirmed       uint64
+	mainDrops       uint64
+	priorityDrops   uint64
+	subscriberDrops uint64
+	avgAgeMs        float64
 	overruns        uint64
-	allocMB         float64
+	heapMiB         float64
 	goroutines      int
-	pushDropped     uint64 // DataBus 主通道丢弃（最老数据被挤出）
-	inFlight        uint64 // 停机时仍在通道缓冲区内的数据点
+}
+
+func (r scaleResult) balanced() bool {
+	return r.totalPublish == r.confirmed && r.totalRead == r.confirmed+r.mainDrops+r.priorityDrops
+}
+
+func (r scaleResult) report(b *testing.B) {
+	// One iteration is a sampling window, not a point operation.
+	b.ReportMetric(0, "ns/op")
+	b.ReportMetric(float64(r.totalTags)/r.interval.Seconds(), "planned-pts/s")
+	b.ReportMetric(float64(r.activeRead)/r.active.Seconds(), "active-read-pts/s")
+	b.ReportMetric(float64(r.activeConfirmed)/r.active.Seconds(), "active-confirmed-pts/s")
+	b.ReportMetric(float64(r.activeDrops)/r.active.Seconds(), "active-drop-pts/s")
+	wall := (r.startup + r.active + r.drain).Seconds()
+	b.ReportMetric(float64(r.totalRead)/wall, "wall-read-pts/s")
+	b.ReportMetric(float64(r.confirmed)/wall, "wall-confirmed-pts/s")
+	b.ReportMetric(float64(r.mainDrops+r.priorityDrops)/wall, "wall-drop-pts/s")
+	b.ReportMetric(100*float64(r.mainDrops+r.priorityDrops)/float64(max(r.totalRead, 1)), "%wall-bus-dropped")
+	b.ReportMetric(r.heapMiB, "active-heap-MiB")
+	b.ReportMetric(float64(r.goroutines), "active-goroutines")
 }
 
 func (r scaleResult) String() string {
-	pct := float64(0)
-	if r.totalRead > 0 {
-		pct = float64(r.totalPublish) / float64(r.totalRead) * 100
-	}
+	confirmedPct := 100 * float64(r.confirmed) / float64(max(r.totalRead, 1))
+	zeroDrops := r.balanced() && r.totalRead > 0 && r.totalRead == r.confirmed && r.subscriberDrops == 0
 	return fmt.Sprintf(
 		"设备=%d 采集点/设备=%d 总采集点=%d 间隔=%v | "+
-			"读取=%d 发布=%d (%.1f%%) | "+
-			"总线丢弃=%d 缓冲残留=%d 订阅丢弃=%d | "+
-			"读取吞吐=%.0f pts/s 发布吞吐=%.0f pts/s | "+
-			"平均延迟=%.3fms 超限=%d | "+
-			"内存=%.1fMB 协程=%d",
+			"启动含预热=%v 采样=%v 排空=%v | "+
+			"全程读取=%d 发布=%d 接收=%d (%.1f%%) 收支平衡=%t 已读点零丢弃=%t | "+
+			"主通道丢弃=%d 高优先级丢弃=%d 订阅丢弃=%d | "+
+			"平均数据年龄=%.3fms 读取超限=%d",
 		r.numDrivers, r.tagsPerDriver, r.totalTags, r.interval,
-		r.totalRead, r.totalPublish, pct,
-		r.pushDropped, r.inFlight, r.totalDropped,
-		r.pointsPerSec, r.publishedPerSec,
-		r.avgLatencyMs, r.overruns,
-		r.allocMB, r.goroutines,
+		r.startup, r.active, r.drain,
+		r.totalRead, r.totalPublish, r.confirmed, confirmedPct, r.balanced(), zeroDrops,
+		r.mainDrops, r.priorityDrops, r.subscriberDrops,
+		r.avgAgeMs, r.overruns,
 	)
 }
 
-// BenchmarkScaleEngine is the full-pipeline scale load benchmark; it runs
-// only via -bench=BenchmarkScaleEngine and is skipped in -short mode.
-// Run: go test -run=BenchmarkScaleEngine -bench=BenchmarkScaleEngine -v -timeout 120s
+// BenchmarkScaleEngine measures overload accounting, not lossless capacity.
 func BenchmarkScaleEngine(b *testing.B) {
 	if testing.Short() {
 		b.Skip("skipping scale test in short mode")
@@ -264,19 +305,18 @@ func BenchmarkScaleEngine(b *testing.B) {
 		{"500dev×200tag", 500, 200},
 	}
 
-	interval := 100 * time.Millisecond // 10 Hz 采集频率
-	duration := 3 * time.Second
-
+	const interval = 100 * time.Millisecond
 	for _, sc := range scenarios {
 		b.Run(sc.name, func(b *testing.B) {
-			r := runScaleTest(sc.drivers, sc.tags, interval, duration)
-			b.Logf("\n┌─────────────────────────────────────────────────\n│ %s\n└─────────────────────────────────────────────────", r.String())
+			r := runScaleTest(b, sc.drivers, sc.tags, interval)
+			r.report(b)
+			b.Log(r)
 
-			if r.totalRead == 0 {
-				b.Error("no data was read")
+			if !r.balanced() {
+				b.Errorf("unreconciled single-route traffic: %s", r)
 			}
-			if r.totalPublish == 0 {
-				b.Error("no data was published")
+			if r.activeRead == 0 || r.activeConfirmed == 0 {
+				b.Errorf("no active progress: read=%d confirmed=%d", r.activeRead, r.activeConfirmed)
 			}
 		})
 	}
@@ -286,13 +326,13 @@ func BenchmarkScaleEngine(b *testing.B) {
 
 func BenchmarkDataBusPush(b *testing.B) {
 	bus := NewDataBus(8192)
-	defer bus.Close()
 	dp := core.DataPoint{Driver: "d", Tag: "t", Value: 1.0, Timestamp: time.Now()}
 
-	go func() {
+	var consumer sync.WaitGroup
+	consumer.Go(func() {
 		for range bus.Channel() {
 		}
-	}()
+	})
 
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
@@ -300,63 +340,43 @@ func BenchmarkDataBusPush(b *testing.B) {
 			bus.Push(dp)
 		}
 	})
+	b.StopTimer()
+	b.ReportMetric(100*float64(bus.PushDropped())/float64(b.N), "%push-dropped")
+	bus.Close()
+	consumer.Wait()
 }
 
 func BenchmarkDataBusBroadcast(b *testing.B) {
-	bus := NewDataBus(8192)
-	defer bus.Close()
-
-	numSubs := 10
-	unsubs := make([]func(), numSubs)
-	for i := range numSubs {
-		ch, un := bus.Subscribe("")
-		unsubs[i] = un
-		go func(c <-chan core.DataPoint) {
-			for range c {
-			}
-		}(ch)
-	}
-	defer func() {
-		for _, un := range unsubs {
-			un()
-		}
-	}()
-
-	dp := core.DataPoint{Driver: "d", Tag: "t", Value: 1.0, Timestamp: time.Now()}
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		bus.Broadcast(dp)
-	}
+	benchmarkDataBusBroadcast(b, 10)
 }
 
 func BenchmarkDataBusBroadcastManySubs(b *testing.B) {
 	for _, numSubs := range []int{1, 10, 50, 100} {
 		b.Run(fmt.Sprintf("subs=%d", numSubs), func(b *testing.B) {
-			bus := NewDataBus(8192)
-			defer bus.Close()
+			benchmarkDataBusBroadcast(b, numSubs)
+		})
+	}
+}
 
-			unsubs := make([]func(), numSubs)
-			for i := range numSubs {
-				ch, un := bus.Subscribe("")
-				unsubs[i] = un
-				go func(c <-chan core.DataPoint) {
-					for range c {
-					}
-				}(ch)
-			}
-			defer func() {
-				for _, un := range unsubs {
-					un()
-				}
-			}()
-
-			dp := core.DataPoint{Driver: "d", Tag: "t", Value: 1.0, Timestamp: time.Now()}
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				bus.Broadcast(dp)
+func benchmarkDataBusBroadcast(b *testing.B, numSubs int) {
+	bus := NewDataBus(8192)
+	var consumers sync.WaitGroup
+	for range numSubs {
+		ch, _ := bus.Subscribe("")
+		consumers.Go(func() {
+			for range ch {
 			}
 		})
 	}
+
+	dp := core.DataPoint{Driver: "d", Tag: "t", Value: 1.0, Timestamp: time.Now()}
+	for b.Loop() {
+		bus.Broadcast(dp)
+	}
+	attempts := float64(b.N) * float64(numSubs)
+	b.ReportMetric(100*float64(bus.Dropped())/attempts, "%subscriber-dropped")
+	bus.Close()
+	consumers.Wait()
 }
 
 // LatestCache 微基准
@@ -373,18 +393,28 @@ func BenchmarkCacheUpdate(b *testing.B) {
 
 func BenchmarkCacheUpdateConcurrent(b *testing.B) {
 	cache := NewLatestCache()
+	var drivers [100]string
+	for i := range drivers {
+		drivers[i] = fmt.Sprintf("dev_%04d", i)
+	}
+	const tagsPerDriver = 500
+	points := make([]core.DataPoint, 0, len(drivers)*tagsPerDriver)
+	now := time.Now()
+	for i := range tagsPerDriver {
+		tag := fmt.Sprintf("tag_%04d", i)
+		for _, driver := range &drivers {
+			dp := core.DataPoint{Driver: driver, Tag: tag, Value: 42.5, Timestamp: now}
+			points = append(points, dp)
+			cache.Update(dp)
+		}
+	}
 
+	var worker atomic.Uint64
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
-		i := 0
+		i := int(worker.Add(1) - 1)
 		for pb.Next() {
-			dp := core.DataPoint{
-				Driver:    fmt.Sprintf("dev_%04d", i%100),
-				Tag:       fmt.Sprintf("tag_%04d", i%500),
-				Value:     42.5,
-				Timestamp: time.Now(),
-			}
-			cache.Update(dp)
+			cache.Update(points[i%len(points)])
 			i++
 		}
 	})
@@ -457,17 +487,17 @@ func BenchmarkProcessingPipeline(b *testing.B) {
 		for _, tagsPerDriver := range []int{100, 500} {
 			label := fmt.Sprintf("dev=%d/tags=%d", numDrivers, tagsPerDriver)
 			b.Run(label, func(b *testing.B) {
-				bus := NewDataBus(8192)
-				defer bus.Close()
-				cache := NewLatestCache()
-				ruleEng := rule.NewEngine()
-				ruleEng.SetRules([]core.RuleConfig{
+				e := New().(*CoreCEngine)
+				e.runtime.ctx = b.Context()
+				e.processing.dataBus = NewDataBus(8192)
+				defer e.processing.dataBus.Close()
+				sink := &scaleMockTransport{name: "sink"}
+				e.transportMgr.transports["sink"] = sink
+				e.transportMgr.routes["sink"] = e.transportMgr.newRoute(core.TransportConfig{Name: "sink"})
+				if err := e.ruleSet.ruleEngine.SetRules([]core.RuleConfig{
 					{Name: "all", Match: "ALL", Action: "forward", Target: "sink"},
-				})
-
-				var published atomic.Int64
-				publish := func(point core.DataPoint) {
-					published.Add(1)
+				}); err != nil {
+					b.Fatal(err)
 				}
 
 				points := make([]core.DataPoint, numDrivers*tagsPerDriver)
@@ -487,13 +517,11 @@ func BenchmarkProcessingPipeline(b *testing.B) {
 
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
-					p := points[i%len(points)]
-					cache.Update(p)
-					bus.Broadcast(p)
-					results := ruleEng.Match(p)
-					if len(results) > 0 {
-						publish(p)
-					}
+					e.processing.processPoint(points[i%len(points)])
+				}
+				b.StopTimer()
+				if sink.published.Load() != int64(b.N) || e.stats.totalPublish.Load() != uint64(b.N) {
+					b.Fatal("missing direct confirmation")
 				}
 			})
 		}
@@ -503,6 +531,8 @@ func BenchmarkProcessingPipeline(b *testing.B) {
 // Scheduler 调度吞吐微基准
 
 func BenchmarkSchedulerManyTasks(b *testing.B) {
+	const interval = 10 * time.Millisecond
+	const tagsPerTask = 10
 	for _, numTasks := range []int{10, 100, 500, 1000} {
 		b.Run(fmt.Sprintf("tasks=%d", numTasks), func(b *testing.B) {
 			var totalRead atomic.Int64
@@ -521,30 +551,40 @@ func BenchmarkSchedulerManyTasks(b *testing.B) {
 				0, // default error-throttle window
 			)
 
-			ctx := b.Context()
-			sched.Start(ctx)
+			if err := sched.Start(b.Context()); err != nil {
+				b.Fatal(err)
+			}
 			defer sched.Stop()
 
 			for i := range numTasks {
-				tags := make([]string, 10)
+				tags := make([]string, tagsPerTask)
 				for j := range tags {
 					tags[j] = fmt.Sprintf("tag_%d", j)
 				}
-				sched.AddTask(core.ScheduleTask{
+				if err := sched.AddTask(core.ScheduleTask{
 					ID:       fmt.Sprintf("task-%d", i),
 					Driver:   fmt.Sprintf("dev-%d", i),
 					Tags:     tags,
-					Interval: 10 * time.Millisecond,
-				})
+					Interval: interval,
+				}); err != nil {
+					b.Fatal(err)
+				}
 			}
 
-			b.ResetTimer()
-			start := totalRead.Load()
-			time.Sleep(200 * time.Millisecond)
-			b.StopTimer()
-
-			read := totalRead.Load() - start
-			b.ReportMetric(float64(read)/0.2, "pts/s")
+			time.Sleep(interval + interval/2)
+			before := totalRead.Load()
+			start := time.Now()
+			for b.Loop() {
+				time.Sleep(10 * interval)
+			}
+			read := totalRead.Load() - before
+			elapsed := time.Since(start)
+			if read == 0 {
+				b.Fatal("no points read in active window")
+			}
+			b.ReportMetric(0, "ns/op")
+			b.ReportMetric(float64(numTasks*tagsPerTask)/interval.Seconds(), "planned-pts/s")
+			b.ReportMetric(float64(read)/elapsed.Seconds(), "pts/s")
 		})
 	}
 }
