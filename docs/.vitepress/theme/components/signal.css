@@ -21,13 +21,12 @@ h1 { font-size: clamp(6.6rem, min(12.2vw, 18.5svh), 15rem); font-weight: 650; li
 .promise span { display: inline-block; }
 .hero-copy .site-actions { justify-content: center; margin-top: clamp(1.4rem, 3.3svh, 3rem); }
 .hero-controls { position: absolute; inset: auto 0 4%; display: flex; align-items: center; justify-content: center; z-index: 3; }
-.scroll-cue { display: flex; align-items: center; flex-direction: column; gap: .65rem; font-size: .85rem; padding-bottom: .4rem; color: var(--muted); }
-.scroll-cue:hover { color: var(--ink); }
-.scroll-cue svg { width: 22px; height: 22px; }
+.scroll-cue { gap: .65rem; font-size: .85rem; padding: .4rem .7rem; }
 
 /* The window and its caption remain in normal flow for SSR, short screens and reduced motion. */
 #dashboard { position: absolute; top: max(39rem, var(--screen)); left: 0; width: 1px; height: 1px; }
-.showcase { display: grid; justify-items: center; align-content: center; min-height: var(--screen); padding: 5.2rem 0 1.5rem; gap: clamp(2rem, 5.5svh, 5rem); }
+.showcase { position: relative; display: grid; justify-items: center; align-content: center; min-height: var(--screen); padding: 5.2rem 0 var(--cue-height); gap: clamp(2rem, 5.5svh, 5rem); }
+.showcase .chapter-cue { position: absolute; bottom: 0; height: var(--cue-height); }
 .console {
   position: relative; display: flex; flex-direction: column;
   width: min(82%, max(49rem, 123svh), 1180px); height: clamp(22rem, 54svh, 640px);
@@ -86,14 +85,12 @@ h1 { font-size: clamp(6.6rem, min(12.2vw, 18.5svh), 15rem); font-weight: 650; li
     .morph .trace path { transition: d var(--settle) var(--ease); }
     .morph .needle i { transition: transform var(--settle) var(--ease); }
   }
-  .enhanced .pin:not(.leaving) .scroll-cue svg { animation: bob 2.8s ease-in-out infinite var(--clock, paused); }
   .sequence:not(.enhanced) .needle i::before, .in-console .needle i::before {
     content: ''; position: absolute; width: 1rem; height: 1rem; border-radius: 50%; border: 1.5px solid var(--bright);
     translate: -55% -50%; animation: cc-ring 3s ease-out infinite var(--clock, paused);
   }
 }
 @keyframes enter { from { opacity: 0; translate: 0 .75rem; } }
-@keyframes bob { 50% { translate: 0 6px; } }
 .enhanced { height: calc(var(--screen) * 2); }
 .enhanced #dashboard { top: calc(100% - var(--screen)); }
 .enhanced .pin { position: sticky; top: 0; height: var(--screen); overflow: clip; }
@@ -106,12 +103,12 @@ h1 { font-size: clamp(6.6rem, min(12.2vw, 18.5svh), 15rem); font-weight: 650; li
 .enhanced[data-awake] :is(.hero-copy,.console), .enhanced[data-awake] .intro::before { will-change: transform, opacity; }
 .dark .enhanced .intro::before { opacity: calc(.25 - .25 * var(--leave)); }
 .enhanced :is(.hero-copy,.hero-controls) { opacity: calc(1 - var(--leave)); translate: 0 calc(-8svh * var(--leave)); }
-.enhanced .showcase { padding: 4.8rem 0 1.25rem; perspective: 1600px; }
+.enhanced .showcase { padding-top: 4.8rem; perspective: 1600px; }
 .enhanced .console {
   transform: translateY(calc(7svh * (1 - var(--pull)))) rotateX(calc(10deg * (1 - var(--pull)))) scale(calc(1.14 - .14 * var(--pull)));
   opacity: var(--frame);
 }
-.enhanced .caption { opacity: var(--caption); transform: translateY(calc((1 - var(--caption)) * 36px)); }
+.enhanced :is(.caption,.chapter-cue:not(.scroll-cue)) { opacity: var(--caption); }
 .enhanced .plot :is(svg,.needle) { opacity: var(--trace); }
 .enhanced .pin:not(.in-console) .showcase, .enhanced .leaving .intro { pointer-events: none; }
 .enhanced .in-console .showcase { z-index: 1; }
@@ -152,7 +149,6 @@ h1 { font-size: clamp(6.6rem, min(12.2vw, 18.5svh), 15rem); font-weight: 650; li
   .console { height: max(20rem, 47svh); }
 }
 @media (max-height: 659px) and (min-width: 711px) {
-  .intro { height: 39rem; }
   .hero-copy { top: 34%; }
   .chart { margin-block: 1.6rem 3rem; }
   .trend { padding-top: 1.4rem; }

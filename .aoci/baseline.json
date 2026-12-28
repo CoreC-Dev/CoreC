@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-21T05:25:29Z",
-  "updated_at": "2026-12-28T12:17:23Z",
+  "updated_at": "2026-12-28T13:47:38Z",
   "files": {
     ".editorconfig": {
       "role": "index",
@@ -181,9 +181,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "21f45089c3384a1b9e27285d13c13e171be202544b935aea33abe870f399ae59",
-      "size": 174624,
-      "normalized_sha256": "21f45089c3384a1b9e27285d13c13e171be202544b935aea33abe870f399ae59"
+      "sha256": "32372486198bef8aae74cbc02810cc2d457b82fe34d032000c29818fcda32675",
+      "size": 175646,
+      "normalized_sha256": "32372486198bef8aae74cbc02810cc2d457b82fe34d032000c29818fcda32675"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1339,21 +1339,27 @@
     },
     "docs/.vitepress/theme/components/ChainMap.vue": {
       "role": "index",
-      "sha256": "a582ddbe0eadbca5af7e2b107b4761e22820ba25d61804a98d0a33917fb12f43",
-      "size": 11661,
-      "normalized_sha256": "a582ddbe0eadbca5af7e2b107b4761e22820ba25d61804a98d0a33917fb12f43"
+      "sha256": "3e1be94f0431e868da3b2646c0d6f1273be218f25a6fd6679c3e20eab1c9b7a0",
+      "size": 11324,
+      "normalized_sha256": "3e1be94f0431e868da3b2646c0d6f1273be218f25a6fd6679c3e20eab1c9b7a0"
+    },
+    "docs/.vitepress/theme/components/ChapterCue.vue": {
+      "role": "index",
+      "sha256": "f13ff95f7baaa7da5ec1c5e03b5ea3cd207d13af9e4036e4f5cf8a38e566e46f",
+      "size": 339,
+      "normalized_sha256": "f13ff95f7baaa7da5ec1c5e03b5ea3cd207d13af9e4036e4f5cf8a38e566e46f"
     },
     "docs/.vitepress/theme/components/ControlFlow.vue": {
       "role": "index",
-      "sha256": "4100ebc4485957bdbe3403ae3e9c93877cb3df9d4f2745e7f4f0e5cecadc46a4",
-      "size": 8612,
-      "normalized_sha256": "4100ebc4485957bdbe3403ae3e9c93877cb3df9d4f2745e7f4f0e5cecadc46a4"
+      "sha256": "f7c2b0b6f0141dda6e472156587a8fe1c63eecbd981aba6fb19e01ad840dab4e",
+      "size": 8699,
+      "normalized_sha256": "f7c2b0b6f0141dda6e472156587a8fe1c63eecbd981aba6fb19e01ad840dab4e"
     },
     "docs/.vitepress/theme/components/DeliveryDemo.vue": {
       "role": "index",
-      "sha256": "60e1db61e45ba21ab2d2e473ba1c5d1a524acc40da67d696b9e3fa424397d40a",
-      "size": 11452,
-      "normalized_sha256": "60e1db61e45ba21ab2d2e473ba1c5d1a524acc40da67d696b9e3fa424397d40a"
+      "sha256": "fb2ab606d124bc226f46137f365643ffcc498d68ad003c34207260da17308bce",
+      "size": 11711,
+      "normalized_sha256": "fb2ab606d124bc226f46137f365643ffcc498d68ad003c34207260da17308bce"
     },
     "docs/.vitepress/theme/components/DiagramFrame.vue": {
       "role": "index",
@@ -1363,27 +1369,27 @@
     },
     "docs/.vitepress/theme/components/ProtocolFlow.vue": {
       "role": "index",
-      "sha256": "b5910e1e8a0109d19d87d214a43eab4037f6b588d4bc3b86af36596ab75fbec7",
-      "size": 18713,
-      "normalized_sha256": "b5910e1e8a0109d19d87d214a43eab4037f6b588d4bc3b86af36596ab75fbec7"
+      "sha256": "01dbb1bd356e754eb88ff80a0bff9eaf4eda463b8492916c48683b1f50c5f136",
+      "size": 18799,
+      "normalized_sha256": "01dbb1bd356e754eb88ff80a0bff9eaf4eda463b8492916c48683b1f50c5f136"
     },
     "docs/.vitepress/theme/components/RuleTuner.vue": {
       "role": "index",
-      "sha256": "864bf588bb0a2a258e8480a43d216d8a72ff86052661ca2ba316bf22aae0645b",
-      "size": 12853,
-      "normalized_sha256": "864bf588bb0a2a258e8480a43d216d8a72ff86052661ca2ba316bf22aae0645b"
+      "sha256": "3b7c8cdf2e0261d0a2f061b0d9cbf96eb0dbbd031d082136bed941dfff922076",
+      "size": 12972,
+      "normalized_sha256": "3b7c8cdf2e0261d0a2f061b0d9cbf96eb0dbbd031d082136bed941dfff922076"
     },
     "docs/.vitepress/theme/components/SignalStage.vue": {
       "role": "index",
-      "sha256": "85f64de44e5baf25e0e0a5194cd0f5360722eef9c9c74e69b2f9ae14489a1aa1",
-      "size": 12966,
-      "normalized_sha256": "85f64de44e5baf25e0e0a5194cd0f5360722eef9c9c74e69b2f9ae14489a1aa1"
+      "sha256": "d862a94f540ecc873a5a21aadb4d63a82c8ff0b8aaaf6ec3ca1d0d8bafd4aa07",
+      "size": 13057,
+      "normalized_sha256": "d862a94f540ecc873a5a21aadb4d63a82c8ff0b8aaaf6ec3ca1d0d8bafd4aa07"
     },
     "docs/.vitepress/theme/components/SiteHome.vue": {
       "role": "index",
-      "sha256": "5b1a780319c16ac462392f01eac5e31cb314e3b30283969e86f808e47b7ea2ba",
-      "size": 12786,
-      "normalized_sha256": "5b1a780319c16ac462392f01eac5e31cb314e3b30283969e86f808e47b7ea2ba"
+      "sha256": "a8a70091903952ca12b0b886669929bfab0ce4478d1c06857f10675e4eff5da7",
+      "size": 13013,
+      "normalized_sha256": "a8a70091903952ca12b0b886669929bfab0ce4478d1c06857f10675e4eff5da7"
     },
     "docs/.vitepress/theme/components/SiteIcon.vue": {
       "role": "index",
@@ -1393,15 +1399,15 @@
     },
     "docs/.vitepress/theme/components/homeMotion.ts": {
       "role": "index",
-      "sha256": "06432556f7c96ec5ab515cbd894b1d843412ce2e27f03898ebeccefc4d391ed3",
-      "size": 5558,
-      "normalized_sha256": "06432556f7c96ec5ab515cbd894b1d843412ce2e27f03898ebeccefc4d391ed3"
+      "sha256": "4d296fb6f1e4e2f958fccaf8371ce54144f26791ce6525f7d763c8a0109d9666",
+      "size": 3317,
+      "normalized_sha256": "4d296fb6f1e4e2f958fccaf8371ce54144f26791ce6525f7d763c8a0109d9666"
     },
     "docs/.vitepress/theme/components/signal.css": {
       "role": "index",
-      "sha256": "91cd09810855d67165c66817c49d317809f87024e973a171b54922e17052dca8",
-      "size": 11249,
-      "normalized_sha256": "91cd09810855d67165c66817c49d317809f87024e973a171b54922e17052dca8"
+      "sha256": "c36b56448d3228f8c1d78a51b4bf295c951c6d6ea9318497d15ca5d23b64df4e",
+      "size": 10979,
+      "normalized_sha256": "c36b56448d3228f8c1d78a51b4bf295c951c6d6ea9318497d15ca5d23b64df4e"
     },
     "docs/.vitepress/theme/components/signal.ts": {
       "role": "index",
@@ -1411,21 +1417,21 @@
     },
     "docs/.vitepress/theme/components/site.css": {
       "role": "index",
-      "sha256": "d2bc6c69d11d1961e7f9665d328f183f0935545097097e3ce725e2278c3ff1a2",
-      "size": 18654,
-      "normalized_sha256": "d2bc6c69d11d1961e7f9665d328f183f0935545097097e3ce725e2278c3ff1a2"
+      "sha256": "3330e93b604672e2b72bef718426bb85289bb06a3a35e60577260cc3f6b21172",
+      "size": 19509,
+      "normalized_sha256": "3330e93b604672e2b72bef718426bb85289bb06a3a35e60577260cc3f6b21172"
     },
     "docs/.vitepress/theme/components/wheel.test.mjs": {
       "role": "index",
-      "sha256": "7623a741221b153b30994d5c0e06d862220416d894e167243bf6b81b2d114640",
-      "size": 1914,
-      "normalized_sha256": "7623a741221b153b30994d5c0e06d862220416d894e167243bf6b81b2d114640"
+      "sha256": "5830f232469d26114b54363620ab26fad7e064cd30f2202fa679586b9d0d643c",
+      "size": 5174,
+      "normalized_sha256": "5830f232469d26114b54363620ab26fad7e064cd30f2202fa679586b9d0d643c"
     },
     "docs/.vitepress/theme/components/wheel.ts": {
       "role": "index",
-      "sha256": "8eb1be30e91d397e355e5c00b37d493be05222318cb2bb0a57b09e91439f7342",
-      "size": 3710,
-      "normalized_sha256": "8eb1be30e91d397e355e5c00b37d493be05222318cb2bb0a57b09e91439f7342"
+      "sha256": "c6f90299c8f87a145e7a5a45a8e610c1a2e49a83377c037d994cad11341ff93a",
+      "size": 4081,
+      "normalized_sha256": "c6f90299c8f87a145e7a5a45a8e610c1a2e49a83377c037d994cad11341ff93a"
     },
     "docs/.vitepress/theme/index.ts": {
       "role": "index",

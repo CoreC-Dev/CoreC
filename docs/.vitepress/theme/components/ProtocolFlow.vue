@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { withBase } from 'vitepress'
+import ChapterCue from './ChapterCue.vue'
 import Icon from './SiteIcon.vue'
 import ChainMap from './ChainMap.vue'
 import { useMark } from './homeMotion'
@@ -87,8 +88,8 @@ onUnmounted(() => resize?.disconnect())
 
 <template>
   <div ref="story" class="network-story site-width">
-    <section id="engine" class="chapter" tabindex="-1" aria-labelledby="protocol-title">
-      <div class="sheet protocol-layout" ref="intake">
+    <section id="engine" class="chapter" ref="intake" tabindex="-1" aria-labelledby="protocol-title">
+      <div class="sheet protocol-layout">
       <header>
         <p class="site-kicker">协议接入</p>
         <h2 class="site-title" id="protocol-title">连接现场设备，<span>也接入你的系统。</span></h2>
@@ -131,6 +132,7 @@ onUnmounted(() => resize?.disconnect())
         <a class="section-link text-link" :href="withBase('/config/transports.html')">北向传输配置 <Icon name="arrow"/></a>
       </div>
       </div>
+      <ChapterCue to="chain" label="查看链式核心"/>
     </section>
     <ChainMap ref="relay"/>
     <div class="runway" ref="runway" aria-hidden="true">
@@ -152,7 +154,7 @@ onUnmounted(() => resize?.disconnect())
 
 <style scoped>
 .network-story { position: relative; --brand-size: clamp(5rem, 8vw, 8.25rem); }
-.protocol-layout { display: flex; flex-direction: column; justify-content: center; padding-block: clamp(1.75rem, 5svh, 5rem); }
+.protocol-layout { display: flex; flex-direction: column; justify-content: center; padding-top: clamp(1.25rem, 10svh - 2.75rem, 5rem); }
 header { text-align: center; }
 .atlas, .guides { display: grid; grid-template-columns: 25% 50% 25%; }
 .atlas { --badge: clamp(2.5rem, 3.9vw, 4rem); margin-top: clamp(4rem, 9svh, 7.5rem); }
@@ -221,7 +223,7 @@ header { text-align: center; }
     .corona { animation-name: bloom; }
     @keyframes release { from { opacity: 0; } 23% { opacity: 1; } 55%, to { opacity: 0; scale: 1 .05; } }
     @keyframes gather { 0%, 21% { scale: .86 .02; opacity: 0; } 46% { opacity: 1; } }
-    @keyframes ports { from { opacity: .28; translate: 0 1.2rem; } }
+    @keyframes ports { from { opacity: .28; } }
     @keyframes bloom { from { opacity: 0; scale: .4; rotate: -54deg; } }
   }
 }
@@ -260,7 +262,7 @@ pre { font-size: .84rem; line-height: 1.8; margin-block: .5rem .8rem; padding: .
   .corona { width: 65%; }
 }
 @media (max-width: 740px) {
-  .protocol-layout { padding-block: 1.8rem; }
+  .protocol-layout { padding-top: 1.8rem; }
   .site-title span { display: block; }
   .atlas { display: flex; flex-direction: column; margin-top: 1.4rem; align-items: stretch; }
   .ports { grid-template-columns: 1fr 1fr; grid-template-rows: auto; gap: .55rem .75rem; padding: 0; }

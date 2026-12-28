@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { withBase } from 'vitepress'
+import ChapterCue from './ChapterCue.vue'
 import Icon from './SiteIcon.vue'
 import { useChoice, useMark } from './homeMotion'
 
@@ -62,11 +63,12 @@ const waves = Array.from({ length: 23 }, (_, i) => {
       </div>
     </div>
     </div>
+    <ChapterCue to="resilience" label="查看可靠运行"/>
   </section>
 </template>
 
 <style scoped>
-.bidirectional { display: grid; grid-template-columns: 52% 38%; justify-content: space-between; align-items: center; padding-block: 2.5rem; }
+.bidirectional { display: grid; grid-template-columns: 52% 38%; justify-content: space-between; align-items: center; padding-top: 2.5rem; }
 header { grid-area: 1 / 2; }
 header .text-link { margin-top: 1.1rem; }
 .console-demo { grid-area: 1 / 1; }
@@ -75,7 +77,7 @@ header .text-link { margin-top: 1.1rem; }
 button { grid-row: 1; position: relative; font-size: clamp(.83rem, 1.12vw, .99rem); font-weight: 530; min-height: 2.7rem; border-radius: 2rem; }
 button:first-of-type { grid-column: 1; }
 button:hover, button[aria-pressed=true] { color: var(--accent); }
-.duplex { --gap: clamp(2.25rem, 3.7vw, 4rem); display: flex; align-items: center; justify-content: space-between; position: relative; height: clamp(13rem, 19vw, 19.5rem); margin-block: 1.9rem; }
+.duplex { --gap: clamp(2.25rem, 3.7vw, 4rem); display: flex; align-items: center; justify-content: space-between; position: relative; height: clamp(13rem, min(19vw, 37svh), 19.5rem); margin-block: 1.9rem; }
 .up { color: var(--bright); }
 .down { color: var(--violet); }
 .duplex > svg { position: absolute; left: var(--gap); width: calc(100% - 2 * var(--gap)); height: 100%; }
@@ -113,11 +115,11 @@ g { transition: opacity var(--settle) var(--ease); }
   @supports (animation-timeline: view()) and (animation-range: entry) {
     .duplex { view-timeline: --two-way; }
     .duplex > svg { animation: pair var(--ease) both; animation-timeline: --two-way; animation-range: entry 5% entry 90%; }
-    @keyframes pair { from { transform: scale(.24,.1); opacity: 0; } }
+    @keyframes pair { from { opacity: 0; } }
   }
 }
 @media (max-width: 850px) {
-  .bidirectional { grid-template-columns: 100%; gap: 1rem; padding-block: 1.3rem; }
+  .bidirectional { grid-template-columns: 100%; gap: .65rem; padding-top: 1.3rem; }
   header .text-link { margin-top: .4rem; }
   header .site-body { font-size: .94rem; }
   header, .console-demo { grid-area: auto; }

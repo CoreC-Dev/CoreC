@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useData, withBase } from 'vitepress'
+import ChapterCue from './ChapterCue.vue'
 import Icon from './SiteIcon.vue'
 import { paintSignal, pathFor, samples, strand } from './signal'
 import { useChoice, useMark } from './homeMotion'
@@ -197,7 +198,7 @@ onUnmounted(() => dispose?.())
           </div>
         </div>
         <div class="hero-controls site-width">
-          <a href="#dashboard" target="_self" class="scroll-cue">查看控制台 <Icon name="down"/></a>
+          <ChapterCue class="scroll-cue" to="dashboard" label="查看控制台" show-label/>
         </div>
       </div>
       <canvas ref="canvas" aria-hidden="true"/>
@@ -243,6 +244,7 @@ onUnmounted(() => dispose?.())
           <a href="https://dash.liusy.eu.org/" target="_blank" rel="noopener" class="text-link">打开控制台 <Icon name="external"/></a>
           <small>在线版需连接你自己的 HTTPS 实例，并允许跨域访问。</small>
         </div>
+        <ChapterCue to="engine" label="查看协议接入"/>
       </div>
     </div>
     <div id="dashboard" tabindex="-1" @focus="showcase?.focus({ preventScroll: true })"/>
