@@ -67,21 +67,25 @@ func newTagFileWatcher(driverName, path, intervalStr string, onReload func([]cor
 	return w, nil
 }
 
-// load reads the tags file, parses it, and returns the tags plus a hash
-// of the raw file content for change detection.
+// load parses only changed bytes. Callers serialize loads with replacement;
+// the digest belongs to the exact byte slice passed to the decoder.
 func (w *tagFileWatcher) load() ([]core.TagConfig, string, error) {
 	data, err := os.ReadFile(w.path)
 	if err != nil {
 		return nil, "", fmt.Errorf("read file %s: %w", w.path, err)
 	}
 
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+	if hash == w.hash {
+		return nil, hash, nil
+	}
 	var tags []core.TagConfig
 	if err := yaml.Unmarshal(data, &tags); err != nil {
 		return nil, "", fmt.Errorf("parse yaml %s: %w", w.path, err)
 	}
 
-	sum := sha256.Sum256(data)
-	return tags, hex.EncodeToString(sum[:]), nil
+	return tags, hash, nil
 }
 
 // loop periodically checks the file and triggers onReload on change.
@@ -106,18 +110,12 @@ func (w *tagFileWatcher) loop() {
 // checkAndReload reads the file and calls onReload if the content hash
 // changed since the last successful load.
 func (w *tagFileWatcher) checkAndReload() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	tags, hash, err := w.load()
-	if err != nil {
+	if err != nil || hash == w.hash {
 		return err
 	}
-
-	w.mu.Lock()
-	if hash == w.hash {
-		w.mu.Unlock()
-		return nil // unchanged
-	}
-	w.hash = hash
-	w.mu.Unlock()
 
 	slog.Info("tags-file changed, reloading",
 		"driver", w.driverName, "path", w.path, "tags", len(tags))
@@ -125,6 +123,7 @@ func (w *tagFileWatcher) checkAndReload() error {
 	if err := w.onReload(tags); err != nil {
 		return fmt.Errorf("reload callback: %w", err)
 	}
+	w.hash = hash
 	return nil
 }
 

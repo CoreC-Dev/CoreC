@@ -11,6 +11,43 @@ import (
 	"github.com/CoreC-Dev/CoreC/rule"
 )
 
+func TestDataBusTransfersOnlyReservedSlots(t *testing.T) {
+	for _, n := range []int{7, 512, core.DefaultDataBusSize} {
+		baseline, transfer := NewDataBus(n), newPartitionedBus(n, n/2)
+		if cap(transfer.Channel()) != cap(baseline.Channel())-n/2 || cap(transfer.HighPriorityChannel()) != cap(baseline.HighPriorityChannel())+n/2 {
+			t.Fatalf("unexpected split for %d", n)
+		}
+		for range cap(transfer.Channel()) + 1 {
+			transfer.Push(core.DataPoint{})
+		}
+		if transfer.PushDropped() != 1 || transfer.HighPriorityPushDropped() != 0 {
+			t.Fatal("normal drop charged to wrong lane")
+		}
+		baseline.Close()
+		transfer.Close()
+	}
+}
+
+func TestDataBusAdmissionConcurrentWithClose(t *testing.T) {
+	bus := NewDataBus(4)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 1000 {
+				bus.Push(core.DataPoint{})
+				bus.PushHighPriority(core.DataPoint{})
+			}
+		})
+	}
+	bus.Close()
+	wg.Wait()
+	events, unsubscribe := bus.Subscribe("")
+	defer unsubscribe()
+	if _, ok := <-events; ok {
+		t.Fatal("subscribed to closed bus")
+	}
+}
+
 // TestDataBusHighPriorityChannel verifies that the high-priority channel is
 // distinct from the main channel and that PushHighPriority routes data
 // exclusively to it.
@@ -55,7 +92,7 @@ func TestDataBusHighPriorityChannel(t *testing.T) {
 // counts drops separately when its buffer is full and the drop-oldest
 // eviction fires.
 func TestDataBusHighPriorityPushDropped(t *testing.T) {
-	bus := NewDataBus(64) // high-pri buffer = 64/4 = 16
+	bus := NewDataBus(64)
 	defer bus.Close()
 
 	hpCap := cap(bus.highPriCh)

@@ -99,7 +99,7 @@ func New() core.Engine {
 	e.transportMgr.routes = make(map[string]*deliveryRoute)
 	e.transportMgr.transportCancels = make(map[string]context.CancelFunc)
 	e.transportMgr.batchers = make(map[string]*transportBatcher)
-	e.driverReg.tagGroups = make(map[string]map[string]string)
+	e.driverReg.tagIndexes = make(map[string]installedTags)
 	e.ruleSet.ruleEngine = rule.NewEngine()
 	e.processing.cache = NewLatestCache()
 	e.processing.numWorkers = runtime.NumCPU()
