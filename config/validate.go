@@ -196,7 +196,7 @@ func validateDriver(d core.DriverConfig, driverNames, registeredDrivers map[stri
 	// stop being collected -- reject it at load instead.
 	conditions := make(map[string]bool)
 	for i := range d.Tags {
-		if d.Tags[i].TriggerGroup != "" {
+		if d.Tags[i].TriggerGroup != "" && d.Tags[i].Protect != "write-only" {
 			conditions[d.Tags[i].Name] = true
 		}
 	}
@@ -312,6 +312,9 @@ func validateAPI(cfg *core.Config) error {
 // validateEngine rejects malformed global.engine durations and unknown
 // on-bad-quality values; empty keeps the default.
 func validateEngine(cfg *core.Config) error {
+	if err := cfg.Global.Engine.ValidateQueueBudget(); err != nil {
+		return err
+	}
 	// Duration fields the engine reads with the err==nil-and-ignore pattern.
 	// Kept as a slice so the messages are uniform and a new field is one line.
 	durations := []struct{ name, value string }{

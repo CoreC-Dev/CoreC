@@ -94,7 +94,7 @@ var _ core.WriteAuditor = (*CoreCEngine)(nil)
 func (w *writeManager) WriteTag(ctx context.Context, cmd core.WriteCommand) (*core.WriteResult, error) {
 	w.eng.mu.RLock()
 	d, ok := w.eng.driverReg.drivers[cmd.Driver]
-	dc := w.eng.driverReg.driverConfigs[cmd.Driver]
+	tags := w.eng.driverReg.tagIndexes[cmd.Driver]
 	revision := w.eng.driverReg.writeRevisions[cmd.Driver]
 	cache := w.eng.processing.cache
 	w.eng.mu.RUnlock()
@@ -109,7 +109,7 @@ func (w *writeManager) WriteTag(ctx context.Context, cmd core.WriteCommand) (*co
 		return nil, err
 	}
 
-	deviceCmd, err := prepareDriverWrite(cmd, d.Capabilities(), dc.Tags, cache)
+	deviceCmd, err := prepareDriverWrite(cmd, d.Capabilities(), tags, cache)
 	if err != nil {
 		err = fmt.Errorf("%w: %w", core.ErrInvalidWrite, err)
 		w.recordWriteAudit(cmd, core.WriteResult{Error: err.Error()})

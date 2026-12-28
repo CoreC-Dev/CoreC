@@ -23,11 +23,7 @@ type ModbusNetDriver struct {
 // "modbus-rtuovertcp"); urlScheme is the simonvetter/modbus URL prefix
 // (e.g. "rtuovertcp").
 func newModbusNetDriver(config core.DriverConfig, driverType, urlScheme string) (core.Driver, error) {
-	d := &ModbusNetDriver{
-		tags:      make(map[string]core.TagConfig),
-		addrs:     make(map[string]addrInfo),
-		urlScheme: urlScheme,
-	}
+	d := &ModbusNetDriver{urlScheme: urlScheme}
 	d.SetInitFunc(d.Init)
 	d.SetConnectFunc(d.connect)
 	d.SetMeta(config.Name, driverType, config)
@@ -65,18 +61,25 @@ func (d *ModbusNetDriver) Init(ctx context.Context, config core.DriverConfig) er
 		"host", d.host,
 		"port", d.port,
 		"slave-id", d.slaveID,
-		"tags", len(d.tags),
+		"tags", len(d.index.tags),
 	)
 
 	return nil
 }
 
 func (d *ModbusNetDriver) connect() error {
-	return d.openClient(&mb.ClientConfiguration{
-		URL: fmt.Sprintf("%s://%s:%d", d.urlScheme, d.host, d.port),
-		// Speed feeds RTU inter-frame timing (t1/t3.5) even over TCP/UDP;
-		// the library defaults 0 to 19200.
-		Speed:   1,
-		Timeout: d.timeout,
-	})
+	return d.openClient(d.networkClientConfig(d.urlScheme))
+}
+
+func (b *modbusBase) networkClientConfig(scheme string) *mb.ClientConfiguration {
+	cfg := &mb.ClientConfiguration{
+		URL:     fmt.Sprintf("%s://%s:%d", scheme, b.host, b.port),
+		Timeout: b.timeout,
+	}
+	if scheme == "rtuovertcp" || scheme == "rtuoverudp" {
+		// RTU uses the library's default serial timing in bit/s, including
+		// the inter-frame guard. The gateway owns the physical serial port.
+		cfg.Speed = 19200
+	}
+	return cfg
 }

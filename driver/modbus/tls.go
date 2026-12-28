@@ -28,10 +28,7 @@ type ModbusTLSDriver struct {
 
 // NewModbusTLSDriver creates a new Modbus TCP-over-TLS driver.
 func NewModbusTLSDriver(config core.DriverConfig) (core.Driver, error) {
-	d := &ModbusTLSDriver{
-		tags:  make(map[string]core.TagConfig),
-		addrs: make(map[string]addrInfo),
-	}
+	d := &ModbusTLSDriver{}
 	d.SetInitFunc(d.Init)
 	d.SetConnectFunc(d.connect)
 	return d, nil
@@ -80,7 +77,7 @@ func (d *ModbusTLSDriver) Init(ctx context.Context, config core.DriverConfig) er
 		"host", d.host,
 		"port", d.port,
 		"slave-id", d.slaveID,
-		"tags", len(d.tags),
+		"tags", len(d.index.tags),
 	)
 
 	return nil
@@ -89,7 +86,6 @@ func (d *ModbusTLSDriver) Init(ctx context.Context, config core.DriverConfig) er
 func (d *ModbusTLSDriver) connect() error {
 	return d.openClient(&mb.ClientConfiguration{
 		URL:           fmt.Sprintf("tcp+tls://%s:%d", d.host, d.port),
-		Speed:         1,
 		Timeout:       d.timeout,
 		TLSClientCert: d.clientCert,
 		TLSRootCAs:    d.rootCAs,

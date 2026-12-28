@@ -99,6 +99,10 @@ func (e *CoreCEngine) LatestPoints(driver string) []core.DataPoint {
 	return e.reads.LatestPoints(driver)
 }
 
+func (e *CoreCEngine) LatestTagPoints(driver, tag string) []core.DataPoint {
+	return e.processing.cache.latestTagPoints(driver, tag)
+}
+
 func (e *CoreCEngine) StaleThreshold() time.Duration {
 	return e.reads.StaleThreshold()
 }

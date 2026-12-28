@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -13,9 +15,48 @@ import (
 // executeWriteWithRetry directly, so no full Start() is needed.
 func registerTaggedDriver(e *CoreCEngine, name string, tags []core.TagConfig) *recordingDriver {
 	d := newRecordingDriver(name)
-	e.driverReg.drivers[name] = d
-	e.driverReg.driverConfigs[name] = core.DriverConfig{Name: name, Type: "mock", Tags: tags}
+	e.driverReg.installDriver(d, core.DriverConfig{Name: name, Type: "mock", Tags: tags})
 	return d
+}
+
+func TestTagIndexMatchesScanAcrossInstallations(t *testing.T) {
+	e := newTestEngine(t)
+	for _, tags := range [][]core.TagConfig{
+		{{Name: "ro", Protect: "read-only"}, {Name: "rw", Group: "g"}, {Name: "dup", Group: "first"}, {Name: "dup", Group: "second"}, {Name: "dup"}, {Name: "x", Protect: "invalid"}},
+		{{Name: "rw", Protect: "read-only"}, {Name: "ro", Protect: "write-only"}},
+	} {
+		registerTaggedDriver(e, "d", tags)
+		idx := e.driverReg.tagIndexes["d"]
+		for _, name := range []string{"ro", "rw", "dup", "x", "dynamic"} {
+			want, wantErr := writableTag(tags, name)
+			got, gotErr := idx.writable(name)
+			if !reflect.DeepEqual(want, got) || fmt.Sprint(wantErr) != fmt.Sprint(gotErr) {
+				t.Fatalf("%s: got %v %v; want %v %v", name, got, gotErr, want, wantErr)
+			}
+		}
+		if len(tags) > 2 && (idx.group("dup") != "second" || idx.group("rw") != "g") {
+			t.Fatal("group projection changed")
+		}
+		if len(tags) == 2 && idx.group("rw") != "" {
+			t.Fatal("group leaked across revisions")
+		}
+	}
+}
+
+func TestWriteProtectionFollowsInstalledRevisionNotCallerDraft(t *testing.T) {
+	e := newTestEngine(t)
+	tags := []core.TagConfig{{Name: "setpoint", Protect: "read-only", Type: "float32"}, {Name: "other", Type: "float32"}}
+	d := registerTaggedDriver(e, "plc", tags)
+	cmd := core.WriteCommand{Driver: "plc", Tag: "setpoint", Type: core.TypeFloat32, Value: 1.0}
+	tags[0], tags[1] = tags[1], tags[0]
+	tags[1].Protect = "read-write"
+	if _, err := e.WriteTag(t.Context(), cmd); err == nil || !strings.Contains(err.Error(), "read-only") || len(d.GetWritten()) != 0 {
+		t.Fatalf("draft changed installed permissions: %v", err)
+	}
+	d = registerTaggedDriver(e, "plc", tags)
+	if res, err := e.WriteTag(t.Context(), cmd); err != nil || !res.Success || len(d.GetWritten()) != 1 {
+		t.Fatalf("new installation did not apply: %+v, %v", res, err)
+	}
 }
 
 // TestWriteProtectReadOnlyRejectsSingleWrite: a read-only tag must be

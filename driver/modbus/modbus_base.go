@@ -3,6 +3,7 @@ package modbus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -76,6 +77,18 @@ func areaName(a areaType) string {
 	}
 }
 
+// A client denotes one open transport with a fixed unit ID.
+type modbusClient interface {
+	ReadCoils(addr, qty uint16) ([]bool, error)
+	ReadDiscreteInputs(addr, qty uint16) ([]bool, error)
+	ReadRegisters(addr, qty uint16, kind mb.RegType) ([]uint16, error)
+	WriteCoil(addr uint16, value bool) error
+	WriteRegister(addr, value uint16) error
+	WriteRegisters(addr uint16, values []uint16) error
+	WriteFloat32(addr uint16, value float32) error
+	Close() error
+}
+
 // modbusBase contains the state and logic shared by all Modbus drivers
 // (TCP, RTU).  Transport-specific behaviour is injected via the BaseDriver
 // hooks (connectFunc, initFunc); the driverType string selects log messages
@@ -89,15 +102,10 @@ type modbusBase struct {
 	metrics core.Metrics
 
 	modbusTarget
-	client  *mb.ModbusClient
+	client  modbusClient
 	timeout time.Duration
 
-	maxRetry int
-
-	// Tag mapping: name → TagConfig
-	tags map[string]core.TagConfig
-	// Parsed addresses: name → addrInfo
-	addrs map[string]addrInfo
+	index *modbusReadIndex
 }
 
 // ValidateTagAddress uses the same register mapping as Init.
@@ -122,6 +130,10 @@ func (b *modbusBase) initCommon(driverType string, config core.DriverConfig) err
 	} else if target.host == "" {
 		return fmt.Errorf("%s: host is required", driverType)
 	}
+	index, err := newModbusReadIndex(config.Tags)
+	if err != nil {
+		return err
+	}
 	b.modbusTarget = target
 	// Set meta (name, type, config, logger default) and parse reconnect settings.
 	b.SetMeta(config.Name, driverType, config)
@@ -130,13 +142,13 @@ func (b *modbusBase) initCommon(driverType string, config core.DriverConfig) err
 	}
 	b.ParseReconnectSettings(settings)
 
-	b.maxRetry = util.GetIntSetting(settings, "retry", 3)
-
-	if timeoutStr, ok := settings["timeout"].(string); ok {
-		if t, err := time.ParseDuration(timeoutStr); err == nil {
-			b.timeout = t
-		}
+	index.maxRetry = max(0, util.GetIntSetting(settings, "retry", 3))
+	index.backoff = b.ReconnectBackoff()
+	if driverType == "modbus-rtu" || driverType == "modbus-rtuovertcp" || driverType == "modbus-rtuoverudp" {
+		index.rtuGate = make(chan struct{}, 1)
 	}
+	b.index = index
+	b.timeout = util.GetDurationSetting(settings, "timeout", 3*time.Second)
 	if b.timeout == 0 {
 		b.timeout = 3 * time.Second
 	}
@@ -144,22 +156,11 @@ func (b *modbusBase) initCommon(driverType string, config core.DriverConfig) err
 	// Set lifecycle hooks for BaseDriver.
 	b.SetCloseConnFunc(func() {
 		if b.client != nil {
-			b.client.Close()
+			_ = b.client.Close()
 			b.client = nil
 		}
 	})
-	b.SetTagCountFunc(func() int { return len(b.tags) })
-
-	// Register tags and parse addresses
-	for i := range config.Tags {
-		tag := config.Tags[i]
-		b.tags[tag.Name] = tag
-		ai, err := parseModbusAddress(tag.Address)
-		if err != nil {
-			return fmt.Errorf("tag %s: invalid address %q: %w", tag.Name, tag.Address, err)
-		}
-		b.addrs[tag.Name] = ai
-	}
+	b.SetTagCountFunc(func() int { return len(b.index.tags) })
 	return nil
 }
 
@@ -193,11 +194,12 @@ func (b *modbusBase) SetMetrics(m core.Metrics) {
 // Safe on any driver state: nil registry or non-exception errors are
 // no-ops.
 func (b *modbusBase) recordException(err error) {
-	if err == nil || b.metrics == nil {
+	var exception mb.Error
+	if !errors.As(err, &exception) {
 		return
 	}
 	code := ""
-	switch err {
+	switch exception {
 	case mb.ErrIllegalFunction:
 		code = "illegal-function"
 	case mb.ErrIllegalDataAddress:
@@ -219,8 +221,14 @@ func (b *modbusBase) recordException(err error) {
 	default:
 		return
 	}
-	b.metrics.IncCounter("modbus_exception_total", map[string]string{
-		"driver": b.Name(),
+	b.RLock()
+	metrics, name := b.metrics, b.Name()
+	b.RUnlock()
+	if metrics == nil {
+		return
+	}
+	metrics.IncCounter("modbus_exception_total", map[string]string{
+		"driver": name,
 		"code":   code,
 	})
 }
@@ -259,13 +267,11 @@ func (b *modbusBase) openClient(cfg *mb.ClientConfiguration) error {
 // captured at entry; when a reconnect completes while such a task is still
 // draining its retries, the task's error belongs to a client that has
 // already been replaced and must not tear down the fresh one.
-func (b *modbusBase) handleConnLostIfCurrent(captured *mb.ModbusClient) {
+func (b *modbusBase) handleConnLostIfCurrent(captured modbusClient) {
 	b.RLock()
 	current := b.client
 	b.RUnlock()
-	if current != captured {
-		b.Logger().Debug("ignoring connection error from a stale client",
-			"type", b.Type(), "name", b.Name())
+	if captured == nil || current != captured {
 		return
 	}
 	b.HandleConnectionLost()

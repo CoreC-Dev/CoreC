@@ -147,6 +147,8 @@ func newTestEngine(t *testing.T) *CoreCEngine {
 	e := newEngineShell()
 	e.driverReg.drivers = make(map[string]core.Driver)
 	e.driverReg.driverConfigs = make(map[string]core.DriverConfig)
+	e.driverReg.writeRevisions = make(map[string]string)
+	e.driverReg.tagIndexes = make(map[string]installedTags)
 	e.transportMgr.transports = make(map[string]core.Transport)
 	e.writes.writeRetryCount = 0 // single attempt: keeps failure tests fast
 	e.writes.deadLetters.maxLen = 1000

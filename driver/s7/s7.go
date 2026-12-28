@@ -25,8 +25,8 @@ const (
 	areaQ                // Process Outputs (Q / A / PA)
 )
 
-// s7MaxBatchSize caps the number of tags one Read call processes; merged
-// segment length is separately capped in bytes by s7MaxPDUReadLen (480).
+// s7MaxBatchSize caps input chunks within Read. The logical segment
+// length and negotiated payload are separate byte limits.
 const s7MaxBatchSize = 220
 
 // TypeName is the protocol type identifier for the S7 driver.
@@ -64,22 +64,18 @@ type S7Driver struct {
 	client  gos7.Client
 	helper  gos7.Helper
 
-	tags  map[string]core.TagConfig
-	addrs map[string]s7Address
+	*s7ReadIndex
 }
 
 // NewS7Driver creates a new S7 driver from configuration.
 func NewS7Driver(config core.DriverConfig) (core.Driver, error) {
-	d := &S7Driver{
-		tags:  make(map[string]core.TagConfig),
-		addrs: make(map[string]s7Address),
-	}
+	d := &S7Driver{s7ReadIndex: &s7ReadIndex{tags: make(map[string]s7ReadTag)}}
 	d.SetMeta(config.Name, TypeName, config)
 	d.SetConnectFunc(d.connect)
 	d.SetInitFunc(d.Init)
 	d.SetCloseConnFunc(func() {
 		if d.handler != nil {
-			d.handler.Close()
+			_ = d.handler.Close()
 			d.handler = nil
 			d.client = nil
 		}
@@ -105,28 +101,27 @@ func (d *S7Driver) Init(ctx context.Context, config core.DriverConfig) error {
 	d.rack = util.GetIntSetting(settings, "rack", 0)
 	d.slot = util.GetIntSetting(settings, "slot", 2) // Common slot: 2 for S7-300, 1 for S7-1200/1500
 
-	if timeoutStr, ok := settings["timeout"].(string); ok {
-		if t, err := time.ParseDuration(timeoutStr); err == nil {
-			d.timeout = t
-		}
-	}
+	d.timeout = util.GetDurationSetting(settings, "timeout", core.DefaultDriverTimeout)
 	if d.timeout == 0 {
 		d.timeout = core.DefaultDriverTimeout
 	}
 	d.idleTimeout = util.GetDurationSetting(settings, "idle-timeout", core.DefaultIdleTimeout)
 	d.ParseReconnectSettings(settings)
 
-	// Parse tags and addresses
+	index := &s7ReadIndex{tags: make(map[string]s7ReadTag, len(config.Tags))}
 	for i := range config.Tags {
-		tag := config.Tags[i]
-		d.tags[tag.Name] = tag
-		dt, _ := core.ParseDataType(tag.Type)
+		tag := &config.Tags[i]
+		dt, ok := core.ParseDataType(tag.Type)
+		if !ok {
+			return fmt.Errorf("tag %s: invalid data type %q", tag.Name, tag.Type)
+		}
 		addr, err := parseS7Address(tag.Address, dt)
 		if err != nil {
 			return fmt.Errorf("tag %s: invalid s7 address %q: %w", tag.Name, tag.Address, err)
 		}
-		d.addrs[tag.Name] = addr
+		index.tags[tag.Name] = s7ReadTag{name: tag.Name, addr: addr, dt: dt, scale: tag.Scale, offset: tag.Offset}
 	}
+	d.s7ReadIndex = index
 
 	slog.Info("s7 driver initialized",
 		"name", d.Name(),
@@ -166,6 +161,12 @@ func (d *S7Driver) connect() error {
 		return fmt.Errorf("failed to connect to s7 plc at %s: %w", addr, err)
 	}
 
+	// gos7 accepts at most the PDU it requested, and its area writes
+	// need room for a 35-byte header and at least one byte of data.
+	if handler.PDULength <= 35 || handler.PDULength > 480 {
+		_ = handler.Close()
+		return fmt.Errorf("s7: invalid negotiated PDU length for area I/O: %d", handler.PDULength)
+	}
 	client := gos7.NewClient(handler)
 
 	d.Lock()
@@ -181,64 +182,68 @@ func (d *S7Driver) connect() error {
 
 func (d *S7Driver) Read(ctx context.Context, tags []string) ([]core.TagValue, error) {
 	d.RLock()
-	client := d.client
-	state := d.GetStateLocked()
+	client, state, index, name := d.client, d.GetStateLocked(), d.s7ReadIndex, d.Name()
+	payload := 0
+	if d.handler != nil {
+		payload = d.handler.PDULength - 18 // gos7 byte-read reply header
+	}
 	d.RUnlock()
 
 	if state != core.StateConnected || client == nil {
 		d.RecordError()
-		return nil, fmt.Errorf("driver %s is not connected", d.Name())
+		return nil, fmt.Errorf("driver %s is not connected", name)
 	}
-
-	results := make([]core.TagValue, 0, len(tags))
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	now := time.Now()
-
-	// Process tags in batches of s7MaxBatchSize tags. Within a batch,
-	// contiguous tags in the same (area, DB) are merged into single area
-	// reads; bit tags and sparse tags fall back to one read per tag.
-	// See s7_merge.go for the planner.
-	for start := 0; start < len(tags); start += s7MaxBatchSize {
+	results := make([]core.TagValue, len(tags))
+	cycle := s7ReadCycle{driver: d, client: client, index: index}
+	plan := index.plan(tags, payload)
+	for i := range plan.batches {
+		batch := &plan.batches[i]
+		start := i * s7MaxBatchSize
 		end := min(start+s7MaxBatchSize, len(tags))
-		results = append(results, d.readS7Batch(client, tags[start:end], now)...)
+		if err := cycle.readS7Batch(ctx, batch, tags[start:end], now, results[start:end]); err != nil {
+			return nil, err
+		}
 		d.AddReadCount(uint64(end - start))
 	}
 
 	d.Lock()
+	defer d.Unlock()
+	if d.s7ReadIndex != index {
+		return nil, fmt.Errorf("s7: configuration changed during read")
+	}
 	d.SetLastRead(now)
-	d.Unlock()
-
 	return results, nil
 }
 
 // readAddress reads one tag with its own PLC round trip. The merged Read
 // path uses it only for bit tags, which are never merged; non-bit tags are
 // read through merged segments in s7_merge.go.
-func (d *S7Driver) readAddress(client gos7.Client, addr s7Address, dt core.DataType) (any, error) {
+func (r *s7ReadCycle) readAddress(addr s7Address, dt core.DataType) (any, error) {
 	buf := make([]byte, addr.size)
-	if err := readS7Area(client, addr.area, addr.dbNumber, addr.start, buf); err != nil {
+	if err := r.readS7Area(addr.area, addr.dbNumber, addr.start, buf); err != nil {
 		return nil, fmt.Errorf("s7 read error: %w", err)
 	}
 
-	return decodeS7Buffer(buf, addr, dt, &d.helper)
+	return decodeS7Buffer(buf, addr, dt, &r.driver.helper)
 }
 
 func (d *S7Driver) Write(ctx context.Context, commands []core.WriteCommand) ([]core.WriteResult, error) {
 	d.RLock()
-	client := d.client
-	state := d.GetStateLocked()
+	client, index := d.client, d.s7ReadIndex
+	state, name := d.GetStateLocked(), d.Name()
 	d.RUnlock()
-
 	if state != core.StateConnected || client == nil {
-		return nil, fmt.Errorf("driver %s is not connected", d.Name())
+		return nil, fmt.Errorf("driver %s is not connected", name)
 	}
 
 	results := make([]core.WriteResult, len(commands))
 	for i := range commands {
 		cmd := commands[i]
-		d.RLock()
-		addr, ok := d.addrs[cmd.Tag]
-		cfg := d.tags[cmd.Tag]
-		d.RUnlock()
+		tag, ok := index.tags[cmd.Tag]
 
 		if !ok {
 			results[i] = core.WriteResult{
@@ -252,9 +257,9 @@ func (d *S7Driver) Write(ctx context.Context, commands []core.WriteCommand) ([]c
 		// representation unless the command explicitly requests a raw
 		// write (reads apply raw×scale+offset, so
 		// an un-inverted write lands off by the scale factor).
-		cmd.Value = driverbase.WriteValueForTag(cmd, cfg)
+		cmd.Value = driverbase.WriteValueForTag(cmd, core.TagConfig{Scale: tag.scale, Offset: tag.offset})
 
-		dispatched, err := d.writeAddress(client, addr, cmd)
+		dispatched, err := d.writeAddress(client, tag.addr, cmd)
 		if err != nil {
 			d.RecordError()
 			var refusal *gos7.S7Error
@@ -335,6 +340,6 @@ func (d *S7Driver) Capabilities() core.DriverCapabilities {
 		CanWrite:     true,
 		CanSubscribe: false,
 		BatchRead:    true,
-		MaxBatchSize: s7MaxBatchSize, // max tags processed per Read call
+		MaxBatchSize: s7MaxBatchSize,
 	}
 }

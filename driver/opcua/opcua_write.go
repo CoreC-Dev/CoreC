@@ -13,12 +13,12 @@ import (
 
 func (d *OPCUADriver) Write(ctx context.Context, commands []core.WriteCommand) ([]core.WriteResult, error) {
 	d.RLock()
-	client := d.client
-	state := d.GetStateLocked()
+	client, index := d.client, d.opcuaReadIndex
+	state, name := d.GetStateLocked(), d.Name()
 	d.RUnlock()
 
 	if state != core.StateConnected || client == nil {
-		return nil, fmt.Errorf("driver %s is not connected", d.Name())
+		return nil, fmt.Errorf("driver %s is not connected", name)
 	}
 
 	results := make([]core.WriteResult, len(commands))
@@ -32,10 +32,7 @@ func (d *OPCUADriver) Write(ctx context.Context, commands []core.WriteCommand) (
 
 	for i := range commands {
 		cmd := commands[i]
-		d.RLock()
-		nodeID, ok := d.nodeIDs[cmd.Tag]
-		cfg := d.tags[cmd.Tag]
-		d.RUnlock()
+		tag, ok := index.tags[cmd.Tag]
 
 		if !ok {
 			results[i] = core.WriteResult{
@@ -49,7 +46,7 @@ func (d *OPCUADriver) Write(ctx context.Context, commands []core.WriteCommand) (
 		// representation unless the command explicitly requests a raw
 		// write (reads apply raw×scale+offset, so
 		// an un-inverted write lands off by the scale factor).
-		cmd.Value = driverbase.WriteValueForTag(cmd, cfg)
+		cmd.Value = driverbase.WriteValueForTag(cmd, core.TagConfig{Scale: tag.scale, Offset: tag.offset})
 
 		variant, err := ua.NewVariant(cmd.Value)
 		if err != nil {
@@ -61,7 +58,7 @@ func (d *OPCUADriver) Write(ctx context.Context, commands []core.WriteCommand) (
 		}
 
 		writeValues = append(writeValues, &ua.WriteValue{
-			NodeID:      nodeID,
+			NodeID:      tag.node.NodeID,
 			AttributeID: ua.AttributeIDValue,
 			Value: &ua.DataValue{
 				EncodingMask: ua.DataValueValue,

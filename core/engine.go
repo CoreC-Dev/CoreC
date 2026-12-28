@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -91,6 +92,13 @@ type DataAccessor interface {
 // cache; a nonempty driver covers just that driver. This role is optional.
 type PointSnapshotProvider interface {
 	LatestPoints(driver string) []DataPoint
+}
+
+// TagSnapshotProvider narrows a point snapshot to one exact tag while
+// retaining every device. Ownership and driver scope match LatestPoints.
+type TagSnapshotProvider interface {
+	PointSnapshotProvider
+	LatestTagPoints(driver, tag string) []DataPoint
 }
 
 // WriteAuditor exposes the bounded write audit history (successes and
@@ -307,6 +315,11 @@ type EngineConfig struct {
 	// Default: 8192.
 	DataBusSize int `yaml:"data-bus-size,omitempty"`
 
+	// SpreadReads permits a bounded initial phase for independent fast tasks.
+	SpreadReads bool `yaml:"spread-reads,omitempty"`
+	// PriorityReserve transfers slots from the normal queue to the fast one.
+	PriorityReserve int `yaml:"priority-reserve,omitempty"`
+
 	// Workers is the number of processing goroutines for the rule
 	// pipeline. 0 means runtime.NumCPU().
 	Workers int `yaml:"workers,omitempty"`
@@ -395,6 +408,18 @@ type EngineConfig struct {
 	// Acknowledgement does not clear an alert — only silence does.
 	// Default: 15m. Parse as a duration string, e.g. "15m".
 	AlertActiveWindow string `yaml:"alert-active-window,omitempty"`
+}
+
+// ValidateQueueBudget leaves at least half the normal channel available.
+func (e EngineConfig) ValidateQueueBudget() error {
+	size := e.DataBusSize
+	if size <= 0 {
+		size = DefaultDataBusSize
+	}
+	if e.PriorityReserve < 0 || e.PriorityReserve > size/2 {
+		return fmt.Errorf("engine.priority-reserve must be between 0 and %d (half the data-bus-size)", size/2)
+	}
+	return nil
 }
 
 // APIConfig holds API server settings.

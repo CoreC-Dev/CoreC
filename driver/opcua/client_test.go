@@ -51,8 +51,8 @@ func TestOPCUAInitValidation(t *testing.T) {
 	}
 
 	opcDrv := drv.(*OPCUADriver)
-	if len(opcDrv.nodeIDs) != 2 {
-		t.Errorf("expected 2 parsed node IDs, got %d", len(opcDrv.nodeIDs))
+	if len(opcDrv.tags) != 2 {
+		t.Errorf("expected 2 parsed node IDs, got %d", len(opcDrv.tags))
 	}
 	if opcDrv.endpoint != "opc.tcp://127.0.0.1:4840" {
 		t.Errorf("expected endpoint 'opc.tcp://127.0.0.1:4840', got %s", opcDrv.endpoint)
@@ -694,7 +694,10 @@ func TestOPCUAAssembleReadResultsLocalTimestamp(t *testing.T) {
 		},
 	}
 
-	results := d.assembleReadResults(resp, []string{"tag1", "tag1"}, now)
+	results := make([]core.TagValue, 2)
+	if err := assembleReadResults(resp, []*opcuaTag{d.tags["tag1"], d.tags["tag1"]}, now, results); err != nil {
+		t.Fatal(err)
+	}
 	if len(results) != 2 {
 		t.Fatalf("expected 2 results, got %d", len(results))
 	}

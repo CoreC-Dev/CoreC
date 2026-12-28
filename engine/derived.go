@@ -280,7 +280,7 @@ func (d *derivedTagEvaluator) runTask(ctx context.Context, wg *sync.WaitGroup, t
 func (d *derivedTagEvaluator) evaluate(tag *compiledDerivedTag) {
 	var snapshot map[string]core.DataPoint
 	if len(tag.vars) != 0 {
-		snapshot = d.cache.GetAll()
+		snapshot = d.cache.projectNames(tag.vars)
 	}
 	env, missing, stale := buildEnv(tag.vars, tag.qualified, snapshot, d.cache, tag.staleGuard)
 

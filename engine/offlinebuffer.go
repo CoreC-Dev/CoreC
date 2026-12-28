@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,12 +44,20 @@ type OfflineBuffer struct {
 	// Push/evict/drain maintain it so the hot path never scans the
 	// directory.
 	seqs []uint64
+	// Only identical file contents can skip a foreign batch. A publish
+	// always requires decoding the source from disk.
+	owners map[uint64]offlineOwnerHint
 	// No eviction may remove the batch currently being published. Only
 	// one drain callback can run at a time, and no lock spans network I/O.
 	replaying *uint64
 	onEvict   func(source string, points int)
 
 	metrics offlineBufferMetrics
+}
+
+type offlineOwnerHint struct {
+	source string
+	digest [sha256.Size]byte
 }
 
 type offlineBufferMetrics struct {
@@ -104,6 +113,7 @@ func NewOfflineBuffer(dir string, maxEntries int) (*OfflineBuffer, error) {
 		dir:        dir,
 		maxEntries: maxEntries,
 		seqs:       seqs,
+		owners:     make(map[uint64]offlineOwnerHint),
 	}
 	if n := len(ob.seqs); n > 0 {
 		ob.nextSeq = ob.seqs[n-1] + 1
@@ -155,11 +165,9 @@ func scanSeqs(dir string) ([]uint64, error) {
 // dropSeqLocked removes one sequence from the in-memory index. Caller
 // holds ob.mu.
 func (ob *OfflineBuffer) dropSeqLocked(seq uint64) {
-	for i, s := range ob.seqs {
-		if s == seq {
-			ob.seqs = append(ob.seqs[:i], ob.seqs[i+1:]...)
-			return
-		}
+	if i, found := slices.BinarySearch(ob.seqs, seq); found {
+		ob.seqs = slices.Delete(ob.seqs, i, i+1)
+		delete(ob.owners, seq)
 	}
 }
 
@@ -243,6 +251,7 @@ func (ob *OfflineBuffer) writeEntry(entry offlineEntry, inserting bool) (err err
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("offline buffer: rename: %w", err)
 	}
+	ob.owners[entry.Seq] = offlineOwnerHint{source: entry.Source, digest: sha256.Sum256(data)}
 
 	// Fsync the directory to persist the rename metadata (directory entry
 	// update), so recovery sees the renamed file rather than the .tmp name.
@@ -281,6 +290,7 @@ func (ob *OfflineBuffer) evictIfNeeded() error {
 		if err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("offline buffer: evict: %w", err)
 		}
+		delete(ob.owners, ob.seqs[idx])
 		ob.seqs = slices.Delete(ob.seqs, idx, idx+1)
 		if err != nil {
 			// Already gone: drop the stale index entry, but do not count a
@@ -318,11 +328,10 @@ func (ob *OfflineBuffer) Drain(source string, tryPublish func([]core.DataPoint) 
 	defer ob.drainMu.Unlock()
 
 	ob.mu.Lock()
-	seqs := append([]uint64(nil), ob.seqs...)
+	seqs := slices.Clone(ob.seqs)
 	ob.mu.Unlock()
 
-	drained := 0
-	foreignSkipped := 0
+	drained, foreignSkipped := 0, 0
 	// Tally successfully replayed batches into drainCount for metrics
 	// exposure. The closure captures `drained` by reference, so it
 	// observes the final value regardless of which return path is
@@ -339,37 +348,46 @@ func (ob *OfflineBuffer) Drain(source string, tryPublish func([]core.DataPoint) 
 
 	for _, seq := range seqs {
 		path := filepath.Join(ob.dir, seqFileName(seq))
-
-		ob.mu.Lock()
 		data, err := os.ReadFile(path)
-		ob.mu.Unlock()
 		if err != nil {
 			if os.IsNotExist(err) {
-				continue // already drained by another goroutine
+				ob.mu.Lock()
+				ob.dropSeqLocked(seq)
+				ob.mu.Unlock()
+				continue
 			}
 			return drained, fmt.Errorf("offline buffer: read entry: %w", err)
 		}
 
-		var entry offlineEntry
-		if err := json.Unmarshal(data, &entry); err != nil {
-			slog.Warn("offline buffer: corrupt entry, removing", "file", path, "error", err)
-			ob.mu.Lock()
-			if remErr := os.Remove(path); remErr == nil || os.IsNotExist(remErr) {
-				ob.dropSeqLocked(seq)
-			}
-			ob.mu.Unlock()
-			continue
-		}
-
-		if entry.Source != source {
+		digest := sha256.Sum256(data)
+		ob.mu.Lock()
+		hint, known := ob.owners[seq]
+		ob.mu.Unlock()
+		if known && hint.source != source && hint.digest == digest {
 			foreignSkipped++
 			continue
 		}
 
+		var entry offlineEntry
+		err = json.Unmarshal(data, &entry)
 		ob.mu.Lock()
 		if _, ok := slices.BinarySearch(ob.seqs, seq); !ok {
 			ob.mu.Unlock()
-			continue // Evicted while decoding.
+			continue // Evicted while reading or decoding.
+		}
+		if err != nil {
+			if remErr := os.Remove(path); remErr == nil || os.IsNotExist(remErr) {
+				ob.dropSeqLocked(seq)
+			}
+			ob.mu.Unlock()
+			slog.Warn("offline buffer: corrupt entry, removing", "file", path, "error", err)
+			continue
+		}
+		ob.owners[seq] = offlineOwnerHint{source: entry.Source, digest: digest}
+		if entry.Source != source {
+			ob.mu.Unlock()
+			foreignSkipped++
+			continue
 		}
 		ob.replaying = &seq
 		ob.mu.Unlock()

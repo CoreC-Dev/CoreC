@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -21,24 +22,45 @@ type snapshot struct {
 	points   []observedPoint
 	complete bool
 	source   string
+	omitted  int // only the unfiltered listing profile reports an unseen suffix
 }
 
-func (s *server) snapshot(driver string, allowLegacy bool) (data snapshot, issue string) {
+type snapshotUse uint8
+
+const (
+	writeSnapshot snapshotUse = iota // never use a legacy map or a listing for preflight
+	readSnapshot
+	boundedList
+)
+
+const maxTagList = 50
+
+func (s *server) snapshot(driver string, use snapshotUse) (data snapshot, issue string) {
 	var suffix string
 	if driver != "" {
 		suffix = "?driver=" + url.QueryEscape(driver)
 	}
-	r := s.exchange(http.MethodGet, "/tags/snapshot"+suffix, nil)
-	if allowLegacy && r.issue == "" && (r.status == http.StatusNotFound || r.status == http.StatusNotImplemented) {
+	var accept string
+	if use == boundedList {
+		accept = "application/json; profile=corec-point-list"
+	}
+	r := s.exchangeAccept(http.MethodGet, "/tags/snapshot"+suffix, nil, accept)
+	if use != writeSnapshot && r.issue == "" && (r.status == http.StatusNotFound || r.status == http.StatusNotImplemented) {
 		return legacySnapshot(s.exchange(http.MethodGet, "/tags"+suffix, nil), driver)
 	}
 	if r.issue != "" || r.status != http.StatusOK {
 		return snapshot{}, r.problem()
 	}
+	if use == boundedList {
+		var listing pointListing
+		if jsonv2.Unmarshal(r.body, &listing, jsonv2.RejectUnknownMembers(true)) == nil {
+			return listing.check(driver)
+		}
+		// Older servers ignore Accept. Only the original envelope can
+		// match here; mixed representations fail both strict decoders.
+	}
 	var body struct {
-		Scope struct {
-			Driver *string `json:"driver"`
-		} `json:"scope"`
+		Scope    snapshotScope     `json:"scope"`
 		Complete *bool             `json:"complete"`
 		Points   []json.RawMessage `json:"points"`
 	}
@@ -46,9 +68,32 @@ func (s *server) snapshot(driver string, allowLegacy bool) (data snapshot, issue
 		*body.Scope.Driver != driver || body.Complete == nil || body.Points == nil {
 		return snapshot{}, "invalid or mismatched tag snapshot scope"
 	}
-	out := snapshot{complete: *body.Complete, source: "/tags/snapshot"}
-	seen := make(map[pointKey]bool, len(body.Points))
-	for _, raw := range body.Points {
+	return checkedSnapshot(driver, body.Points, *body.Complete, 0)
+}
+
+type snapshotScope struct {
+	Driver *string `json:"driver"`
+}
+
+type pointListing struct {
+	Scope     snapshotScope     `json:"scope"`
+	Matched   *int              `json:"matched"`
+	Truncated *bool             `json:"truncated"`
+	Items     []json.RawMessage `json:"items"`
+}
+
+func (list *pointListing) check(driver string) (data snapshot, issue string) {
+	if list.Scope.Driver == nil || *list.Scope.Driver != driver || list.Matched == nil || list.Truncated == nil ||
+		list.Items == nil || len(list.Items) != min(*list.Matched, maxTagList) || *list.Truncated != (*list.Matched > len(list.Items)) {
+		return snapshot{}, "invalid or mismatched point list coverage"
+	}
+	return checkedSnapshot(driver, list.Items, !*list.Truncated, *list.Matched-len(list.Items))
+}
+
+func checkedSnapshot(driver string, points []json.RawMessage, complete bool, omitted int) (data snapshot, issue string) {
+	out := snapshot{complete: complete, source: "/tags/snapshot", omitted: omitted}
+	seen := make(map[pointKey]bool, len(points))
+	for _, raw := range points {
 		p, ok := decodePoint(raw, driver)
 		if !ok {
 			return snapshot{}, "invalid or out-of-scope point in tag snapshot"
@@ -116,15 +161,35 @@ func decodePoint(raw json.RawMessage, driver string) (observedPoint, bool) {
 
 func (s *server) tagResults(args map[string]any, exact bool) (string, bool) {
 	driver, tag, device := argStr(args, "driver"), argStr(args, "tag"), argStr(args, "device")
-	data, issue := s.snapshot(driver, true)
+	limit, use := 0, readSnapshot
+	if value, specified := args["limit"]; specified {
+		n, ok := catalogLimit(value)
+		if exact || !ok || n > maxTagList {
+			return "list_tags requires an integer limit from 1 to 50", true
+		}
+		limit = n
+		if tag == "" && device == "" {
+			use = boundedList
+		}
+	}
+	data, issue := s.snapshot(driver, use)
 	if issue != "" {
 		return issue, true
 	}
+	return data.results(tag, device, exact, limit)
+}
+
+func (data snapshot) results(tag, device string, exact bool, limit int) (string, bool) {
+	matched := data.omitted
 	var matches []observedPoint
 	names := make(map[string]bool)
 	unique := true
 	for _, p := range data.points {
 		if (device != "" && device != p.device) || !strings.Contains(p.tag, tag) || (exact && p.tag != tag) {
+			continue
+		}
+		matched++
+		if limit > 0 && len(matches) == limit {
 			continue
 		}
 		if names[p.tag] {
@@ -145,9 +210,14 @@ func (s *server) tagResults(args map[string]any, exact bool) (string, bool) {
 		}
 		tags[name] = p.data
 	}
-	result := map[string]any{"tags": tags, "complete": data.complete, "matched": len(matches), "returned": len(tags), "source": data.source}
-	if !data.complete {
-		result["note"] = "partial snapshot: cannot establish uniqueness or absence; not write evidence"
+	complete := data.complete && matched == len(tags)
+	result := map[string]any{"tags": tags, "complete": complete, "matched": matched, "returned": len(tags), "source": data.source}
+	if !complete {
+		note := "partial snapshot: cannot establish uniqueness or absence; not write evidence"
+		if matched > len(tags) {
+			note += fmt.Sprintf("; showing %d of %d; narrow by driver/tag", len(tags), matched)
+		}
+		result["note"] = note
 	} else if len(matches) == 0 {
 		result["note"] = "no matching cached observation; this is not the configured inventory"
 	}

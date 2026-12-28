@@ -24,6 +24,42 @@ func (e physicalSnapshot) LatestPoints(string) []core.DataPoint {
 	return []core.DataPoint{b, a}
 }
 
+type narrowSnapshot struct {
+	physicalSnapshot
+	called bool
+}
+
+func (e *narrowSnapshot) LatestPoints(string) []core.DataPoint {
+	panic("exact tag query must not request unrelated points")
+}
+
+func (e *narrowSnapshot) LatestTagPoints(driver, tag string) []core.DataPoint {
+	if driver != "plc2" || tag != "temp" {
+		panic("wrong query scope")
+	}
+	e.called = true
+	return e.physicalSnapshot.LatestPoints(driver)
+}
+
+func TestDiagnosticExactTagKeepsAllDevices(t *testing.T) {
+	base := physicalSnapshot{newSnapshotEngine()}
+	narrow := &narrowSnapshot{physicalSnapshot: base}
+	for _, eng := range []core.Engine{base, narrow} {
+		s, status := snapshotFor(t, eng, "?driver=plc2&tag=temp&include=tag_value")
+		if status != 200 || s.TagValuesComplete == nil || !*s.TagValuesComplete || len(s.Evidence) != 2 ||
+			s.Evidence[0].Values["device"] != "A" || s.Evidence[1].Values["device"] != "B" {
+			t.Fatal(status, s)
+		}
+		s, _ = snapshotFor(t, eng, "?driver=plc2&tag=temp&include=tag_value&limit=1")
+		if s.TagValuesComplete == nil || *s.TagValuesComplete || len(s.Evidence) != 1 {
+			t.Fatal(s)
+		}
+	}
+	if !narrow.called {
+		t.Fatal("exact capability ignored")
+	}
+}
+
 func TestDiagnosticIdentity(t *testing.T) {
 	e := physicalSnapshot{newSnapshotEngine()}
 	e.events[0].Alert.Key = "r2|plc2|temp"

@@ -7,39 +7,14 @@ import (
 	"github.com/CoreC-Dev/CoreC/core"
 )
 
-// Engine is the rule matching engine.
-// It evaluates DataPoints against a priority-sorted list of rules.
-// Rules with a detectable driver filter are indexed by driver name so
-// that a data point from driver X only evaluates rules scoped to X
-// (plus universal rules that can match any driver). Rules scoped to
-// other drivers have their miss statistics updated without evaluating
-// their match expressions. This preserves the priority-order and
-// statistics invariants documented in the Match method while reducing
-// the per-data-point cost from O(all rules) to O(relevant rules).
+// Engine evaluates DataPoints against a priority-sorted list of rules.
 type Engine struct {
-	mu             sync.RWMutex
-	rules          []core.Rule
-	driverIndex    map[string][]core.Rule // driver → rules scoped to that driver (priority-sorted)
-	universalRules []core.Rule            // rules without a driver filter (priority-sorted)
-	providers      map[string]core.RuleProvider
-	subEngines     map[string]*Engine // sub-rule groups
+	mu         sync.RWMutex
+	rules      []core.Rule
+	providers  map[string]core.RuleProvider
+	subEngines map[string]*Engine // sub-rule groups
 }
 
-// driverFilterer is an optional interface that rules implement to
-// declare they only match data points from a specific driver.
-type driverFilterer interface {
-	DriverFilter() string // driver name, or "" if no filter
-}
-
-// missRecorder is an optional interface that rule wrappers implement to
-// record a miss without evaluating the match expression.
-type missRecorder interface {
-	RecordMiss()
-}
-
-// Compile-time assertion that the concrete rule.Engine satisfies the
-// core.RuleEngine port. This keeps the engine package decoupled from the
-// rule adapter: it depends only on core.RuleEngine.
 var _ core.RuleEngine = (*Engine)(nil)
 
 // NewEngine creates a new rule engine.
@@ -85,85 +60,37 @@ func (e *Engine) ProviderCount() int {
 	return len(e.providers)
 }
 
-// MatchResult contains the matched rule and resolved targets. It is an
-// alias for core.RuleMatchResult so the concrete rule.Engine satisfies the
-// core.RuleEngine port (whose Match returns *core.RuleMatchResult) without
-// any conversion at the call site.
+// MatchResult contains the matched rule and resolved targets.
 type MatchResult = core.RuleMatchResult
 
-// Match returns all matching rules for a DataPoint in priority order, up
-// to and including the first terminal match (Continue() == false).
-// Non-terminal matches before the terminal match are also included.
-// Returns nil if no rule matches.
-//
-// When every rule is terminal (the default), the slice contains at most
-// one element.
-//
-// Rules with equal priority evaluate in configuration order (the
-// stable-sort tie-break).
-//
-// Match uses a driver index to reduce the per-data-point scan cost.
-// Rules with a detectable driver == 'X' filter are only evaluated for
-// data points from driver X; for data points from other drivers, their
-// miss statistics are updated directly without evaluating the match
-// expression. Universal rules (ALL, complex expressions, rule-set/sub-rule
-// refs) are always evaluated. Both groups are priority-sorted, and the
-// two sorted lists are merged on the fly to preserve global priority
-// order. Miss statistics for rules scoped to other drivers are recorded
-// via RecordMiss, preserving the invariant that every non-matching,
-// non-disabled rule that would have been reached in a linear scan records
-// a miss.
+// Match returns matching rules in priority and configuration order, up to
+// and including the first terminal match, or nil if there are no matches.
+// Even a guaranteed miss has per-rule statistics; visit each reached rule
+// once in order, skipping only its expression when the guard rejects it.
 func (e *Engine) Match(point core.DataPoint) []*MatchResult {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
-	// Fast path: no driver index (e.g. sub-engines without SetRules
-	// rebuilding, or all rules are universal) → fall back to linear scan.
-	driverRules := e.driverIndex[point.Driver]
-	if len(e.driverIndex) == 0 {
-		return e.matchInRules(point, e.rules)
-	}
-
-	// Merge universalRules and driverRules (both priority-sorted) on the
-	// fly, evaluating in global priority order. Collect matches until a
-	// terminal rule (Continue() == false) is hit.
-	results := e.matchMerged(point, e.universalRules, driverRules)
-
-	// Record misses for rules scoped to other drivers. In a linear scan
-	// over the global (priority, config-order) evaluation sequence, rules
-	// after the terminal match are NOT evaluated, so we only record
-	// misses for rules that precede it: strictly lower priority, or equal
-	// priority with an earlier build position. If no
-	// terminal match, all rules would have been evaluated.
-	var terminalPriority int
-	var terminalSeq int
-	hasTerminal := false
-	if len(results) > 0 {
-		last := results[len(results)-1]
-		if !last.Rule.Continue() {
-			terminalPriority = last.Rule.Priority()
-			terminalSeq = ruleSeq(last.Rule)
-			hasTerminal = true
+	var ctx matchContext
+	var results []*MatchResult
+	for _, r := range e.rules {
+		var matched bool
+		if w, ok := r.(*ruleWrapper); ok {
+			matched = w.match(&point, &ctx)
+		} else {
+			matched = r.Match(point)
 		}
-	}
-	for driver, rules := range e.driverIndex {
-		if driver == point.Driver {
+		if !matched {
 			continue
 		}
-		for _, r := range rules {
-			if hasTerminal {
-				if r.Priority() > terminalPriority {
-					continue // would not have been reached in the linear scan
-				}
-				if r.Priority() == terminalPriority && ruleSeq(r) >= terminalSeq {
-					continue // same priority, at or after the terminal in config order
-				}
-			}
-			if mr, ok := r.(missRecorder); ok {
-				mr.RecordMiss()
-			}
+		targets := r.Targets()
+		if len(targets) == 0 && r.Target() != "" {
+			targets = []string{r.Target()}
+		}
+		results = append(results, &MatchResult{Rule: r, Targets: targets, Transform: r.Transform()})
+		if !r.Continue() {
+			break
 		}
 	}
-
 	return results
 }

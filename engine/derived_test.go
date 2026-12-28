@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/CoreC-Dev/CoreC/core"
@@ -426,9 +427,53 @@ func TestDerivedQualifiedRefsMissingPolicy(t *testing.T) {
 	}
 }
 
+func TestDerivedBareCollisionRefresh(t *testing.T) {
+	for _, policy := range []string{"skip", "zero", "bad-quality"} {
+		t.Run(policy, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cache := NewLatestCache()
+				ev := derivedRefEvaluator(t, cache, "temp + plc1.temp", policy)
+				check := func(value float64, quality core.Quality, stale bool) {
+					t.Helper()
+					p, ok := evaluateOnce(ev)
+					if !ok || p.Value != value || p.Quality != quality || p.IsStale != stale {
+						t.Fatalf("got %+v (emitted=%t), want %v quality=%v stale=%t", p, ok, value, quality, stale)
+					}
+				}
+				cache.Update(core.DataPoint{Driver: "plc38", Tag: "temp", Value: 5, Timestamp: time.Now()})
+				cache.Update(core.DataPoint{Driver: "plc1", Tag: "temp", Value: 2, Timestamp: time.Now()})
+				check(7, core.QualityGood, false)
+				time.Sleep(time.Hour)
+				cache.Update(core.DataPoint{Driver: "plc1", Tag: "temp", Value: 3, Timestamp: time.Now()})
+				check(8, core.QualityGood, false)
+				time.Sleep(time.Nanosecond)
+				check(8, core.QualityBad, true)
+
+				cache.Update(core.DataPoint{Driver: "plc38", Tag: "temp", Device: "B", Value: "invalid"})
+				switch policy {
+				case "skip":
+					if p, ok := evaluateOnce(ev); ok {
+						t.Fatalf("non-numeric winner must suppress publication: %+v", p)
+					}
+				case "zero":
+					check(3, core.QualityGood, false)
+				case "bad-quality":
+					check(3, core.QualityBad, false)
+				}
+				cache.DeleteTag("plc38", "temp")
+				check(6, core.QualityGood, false)
+				cache.Update(core.DataPoint{Driver: "plc38", Tag: "temp", Value: true, Timestamp: time.Now()})
+				check(4, core.QualityGood, false)
+				cache.DeleteDriver("plc38")
+				check(6, core.QualityGood, false)
+			})
+		})
+	}
+}
+
 func TestDerivedNoFlatSnapshotAllocations(t *testing.T) {
 	small, large := derivedRefCache(0), derivedRefCache(1000)
-	for _, expr := range []string{"plc1.temp - plc2.temp", "4 * 5"} {
+	for _, expr := range []string{"plc1.temp - plc2.temp", "4 * 5", "hum", "temp + hum + plc1.temp"} {
 		allocs := func(cache *LatestCache) float64 {
 			ev := derivedRefEvaluator(t, cache, expr, "")
 			return testing.AllocsPerRun(100, func() {
@@ -441,6 +486,20 @@ func TestDerivedNoFlatSnapshotAllocations(t *testing.T) {
 		if got := allocs(large); got > baseline {
 			t.Errorf("%s: unrelated tags increased allocations per evaluation from %v to %v", expr, baseline, got)
 		}
+	}
+}
+
+func BenchmarkDerivedBareRefs(b *testing.B) {
+	for _, n := range []int{0, 10_000} {
+		b.Run(fmt.Sprintf("unrelated=%d", n), func(b *testing.B) {
+			ev := derivedRefEvaluator(b, derivedRefCache(n), "hum", "")
+			b.ReportAllocs()
+			for b.Loop() {
+				if p, ok := evaluateOnce(ev); !ok || p.Value != 55.0 || p.Quality != core.QualityGood || p.IsStale {
+					b.Fatalf("expected fresh humidity 55, got %+v", p)
+				}
+			}
+		})
 	}
 }
 

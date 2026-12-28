@@ -59,20 +59,6 @@ func (r *driverRegistry) startTagFileWatcher(config core.DriverConfig) {
 		slog.Info("reloading driver from tags-file",
 			"driver", driverName, "old_tags", len(baseCfg.Tags), "new_tags", len(merged))
 
-		// Evict cached values of tags that disappeared from the merged set.
-		newNames := make(map[string]bool, len(merged))
-		for i := range merged {
-			t := merged[i]
-			newNames[t.Name] = true
-		}
-		for i := range baseCfg.Tags {
-			t := baseCfg.Tags[i]
-			if !newNames[t.Name] {
-				r.eng.processing.cache.DeleteTag(driverName, t.Name)
-				slog.Info("evicted cached value for removed tag", "driver", driverName, "tag", t.Name)
-			}
-		}
-
 		if err := r.reloadDriverTags(updatedCfg); err != nil {
 			return fmt.Errorf("failed to reload driver with new tags: %w", err)
 		}
@@ -104,17 +90,9 @@ func (r *driverRegistry) startTagFileWatcher(config core.DriverConfig) {
 // never touches the tagFileWatchers map. The existing watcher continues
 // to poll the same file and will fire this same swap on the next change.
 func (r *driverRegistry) reloadDriverTags(config core.DriverConfig) error {
-	// Create and start the new driver first. If this fails, the old
-	// driver is left untouched in the maps.
-	driver, err := core.CreateDriver(config)
+	driver, err := startDriver(r, config)
 	if err != nil {
-		return fmt.Errorf("failed to create driver %s: %w", config.Name, err)
-	}
-	if err := driver.Init(r.eng.runtime.ctx, config); err != nil {
-		return fmt.Errorf("failed to init driver %s: %w", config.Name, err)
-	}
-	if err := driver.Start(r.eng.runtime.ctx); err != nil {
-		return fmt.Errorf("failed to start driver %s: %w", config.Name, err)
+		return err
 	}
 
 	// Inline teardown of the old driver. We do NOT delete from
@@ -125,25 +103,36 @@ func (r *driverRegistry) reloadDriverTags(config core.DriverConfig) error {
 	// (w.stop() waits for loop(), which is blocked in us).
 	r.eng.mu.Lock()
 	oldDriver, ok := r.drivers[config.Name]
+	oldConfig := r.driverConfigs[config.Name]
 	if ok {
 		delete(r.drivers, config.Name)
-		delete(r.tagGroups, config.Name)
+		delete(r.tagIndexes, config.Name)
 	}
 	r.eng.mu.Unlock()
 
+	s := r.eng.lifecycle.scheduler
+	var previous []*triggerGate
 	if ok {
-		if r.eng.lifecycle.scheduler != nil {
-			r.eng.lifecycle.scheduler.RemoveDriverTasks(config.Name)
-		}
+		previous = driverTriggerGates(s, config.Name)
+		cancelDriverTasks(s, config.Name, false)
 		if err := oldDriver.Stop(); err != nil {
 			slog.Error("failed to stop old driver for tag reload",
 				"driver", config.Name, "error", err)
 		}
 	}
 
+	// Evict only after successful startup and before the new tasks can publish.
+	reusable := triggerSampleReusableTags(oldConfig, config)
+	for i := range oldConfig.Tags {
+		name := oldConfig.Tags[i].Name
+		if !reusable[name] {
+			r.eng.processing.cache.DeleteTag(config.Name, name)
+			slog.Info("evicted cached value for changed tag identity", "driver", config.Name, "tag", name)
+		}
+	}
 	r.installDriver(driver, config)
-
 	r.scheduleDriverTags(config)
+	restoreTriggerSamples(s, config.Name, previous, reusable)
 
 	slog.Info("driver reloaded from tags-file",
 		"name", config.Name, "type", config.Type, "tags", len(config.Tags))

@@ -20,11 +20,10 @@ import (
 func (d *OPCUADriver) startSubscription(ctx context.Context) error {
 	d.RLock()
 	client := d.client
-	nodeIDs := d.nodeIDs
 	tags := d.tags
 	d.RUnlock()
 
-	if client == nil || len(nodeIDs) == 0 {
+	if client == nil || len(tags) == 0 {
 		return fmt.Errorf("no client or tags to subscribe")
 	}
 
@@ -43,11 +42,11 @@ func (d *OPCUADriver) startSubscription(ctx context.Context) error {
 
 	// Build monitored-item requests with stable client handles and a
 	// handle→tag-name map so we can resolve notifications back to tags.
-	handleToTag := make(map[uint32]string, len(nodeIDs))
-	items := make([]*ua.MonitoredItemCreateRequest, 0, len(nodeIDs))
+	handleToTag := make(map[uint32]string, len(tags))
+	items := make([]*ua.MonitoredItemCreateRequest, 0, len(tags))
 	var handle uint32
-	for tagName, nodeID := range nodeIDs {
-		req := opcua.NewMonitoredItemCreateRequestWithDefaults(nodeID, ua.AttributeIDValue, handle)
+	for tagName, tag := range tags {
+		req := opcua.NewMonitoredItemCreateRequestWithDefaults(tag.node.NodeID, ua.AttributeIDValue, handle)
 		items = append(items, req)
 		handleToTag[handle] = tagName
 		handle++
@@ -58,7 +57,15 @@ func (d *OPCUADriver) startSubscription(ctx context.Context) error {
 		_ = sub.Cancel(ctx)
 		return fmt.Errorf("monitor items: %w", err)
 	}
+	if resp == nil || len(resp.Results) != len(items) {
+		_ = sub.Cancel(ctx)
+		return fmt.Errorf("monitor items: invalid acknowledgement count")
+	}
 	for _, r := range resp.Results {
+		if r == nil {
+			_ = sub.Cancel(ctx)
+			return fmt.Errorf("monitor items: missing acknowledgement")
+		}
 		if r.StatusCode != ua.StatusOK {
 			_ = sub.Cancel(ctx)
 			return fmt.Errorf("monitor item status: %v", r.StatusCode)
@@ -86,7 +93,7 @@ func (d *OPCUADriver) startSubscription(ctx context.Context) error {
 func (d *OPCUADriver) subscriptionLoop(ctx context.Context,
 	notifyCh <-chan *opcua.PublishNotificationData,
 	handleToTag map[uint32]string,
-	tags map[string]core.TagConfig) {
+	tags map[string]*opcuaTag) {
 	defer d.subWg.Done()
 
 	for {
@@ -97,23 +104,26 @@ func (d *OPCUADriver) subscriptionLoop(ctx context.Context,
 			if !ok {
 				return
 			}
+			if msg == nil {
+				continue
+			}
 			if msg.Error != nil {
 				d.RecordError()
 				slog.Warn("opcua subscription error", "name", d.Name(), "error", msg.Error)
 				continue
 			}
 			notif, ok := msg.Value.(*ua.DataChangeNotification)
-			if !ok {
+			if !ok || notif == nil {
 				continue
 			}
 			// Timestamps are the local receive time.
 			now := time.Now()
 			for _, item := range notif.MonitoredItems {
-				tagName, found := handleToTag[item.ClientHandle]
-				if !found {
+				if item == nil || item.Value == nil {
 					continue
 				}
-				if item.Value == nil || item.Value.Value == nil {
+				tagName, found := handleToTag[item.ClientHandle]
+				if !found {
 					continue
 				}
 
@@ -131,16 +141,17 @@ func (d *OPCUADriver) subscriptionLoop(ctx context.Context,
 						Timestamp: now,
 					}
 				} else {
-					val := item.Value.Value.Value()
-					tagCfg := tags[tagName]
-					val = util.ApplyTransform(val, tagCfg.Scale, tagCfg.Offset)
-					dt, _ := core.ParseDataType(tagCfg.Type)
+					tag := tags[tagName]
+					if tag == nil || item.Value.Value == nil {
+						continue
+					}
+					val := util.ApplyTransform(item.Value.Value.Value(), tag.scale, tag.offset)
 
 					dp = core.DataPoint{
 						Driver:    d.Name(),
 						Tag:       tagName,
 						Value:     val,
-						Type:      dt,
+						Type:      tag.dt,
 						Quality:   core.QualityGood,
 						Timestamp: now,
 					}

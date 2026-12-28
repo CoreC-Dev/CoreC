@@ -4,96 +4,140 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/CoreC-Dev/CoreC/common/util"
 	"github.com/CoreC-Dev/CoreC/core"
+	"github.com/gopcua/opcua"
 	"github.com/gopcua/opcua/ua"
 )
 
-// Read splits the nodes into requests of at most maxBatchSize nodes,
-// sent sequentially with the same ctx. A chunk failure fails the whole
-// read and results of earlier chunks are discarded; the read counters
-// advance only after every chunk succeeds.
-func (d *OPCUADriver) Read(ctx context.Context, tags []string) ([]core.TagValue, error) {
-	d.RLock()
-	client := d.client
-	state := d.GetStateLocked()
-	d.RUnlock()
+type opcuaTag struct {
+	name          string
+	node          ua.ReadValueID
+	dt            core.DataType
+	scale, offset float64
+}
 
+type opcuaReadIndex struct {
+	tags map[string]*opcuaTag
+	last atomic.Pointer[opcuaReadPlan]
+}
+
+type opcuaReadPlan struct {
+	size   int
+	tags   []*opcuaTag
+	chunks [][]*ua.ReadValueID
+}
+
+func (p *opcuaReadPlan) matches(names []string, size int) bool {
+	if p == nil || p.size != size || len(p.tags) != len(names) {
+		return false
+	}
+	for i, name := range names {
+		if p.tags[i].name != name {
+			return false
+		}
+	}
+	return true
+}
+
+// gopcua clones ReadValueIDs before sending. Only the last fully resolved
+// layout is cached, within this configuration's tag count. Aliases remain
+// separate requests and result slots even when their NodeIDs match.
+func (index *opcuaReadIndex) plan(names []string, size int) *opcuaReadPlan {
+	if p := index.last.Load(); p.matches(names, size) {
+		return p
+	}
+	p := &opcuaReadPlan{size: size, tags: make([]*opcuaTag, 0, len(names))}
+	nodes := make([]*ua.ReadValueID, 0, len(names))
+	for _, name := range names {
+		if tag := index.tags[name]; tag != nil {
+			p.tags = append(p.tags, tag)
+			nodes = append(nodes, &tag.node)
+		}
+	}
+	p.chunks = chunkReadValues(nodes, size)
+	if len(names) > 0 && len(names) == len(p.tags) && len(names) <= len(index.tags) {
+		index.last.Store(p)
+	}
+	return p
+}
+
+// A service or framing error discards earlier chunks. Only a complete
+// read advances ReadCount and LastRead; bad node statuses are per slot.
+func (d *OPCUADriver) Read(ctx context.Context, tags []string) ([]core.TagValue, error) {
+	return d.read(ctx, tags, (*opcua.Client).Read)
+}
+
+type readService func(*opcua.Client, context.Context, *ua.ReadRequest) (*ua.ReadResponse, error)
+
+func (d *OPCUADriver) read(ctx context.Context, tags []string, send readService) ([]core.TagValue, error) {
+	d.RLock()
+	client, state, index := d.client, d.GetStateLocked(), d.opcuaReadIndex
+	size, name := d.maxBatchSize, d.Name()
+	d.RUnlock()
 	if state != core.StateConnected || client == nil {
 		d.RecordError()
-		return nil, fmt.Errorf("driver %s is not connected", d.Name())
+		return nil, fmt.Errorf("driver %s is not connected", name)
 	}
-
-	readValues := make([]*ua.ReadValueID, 0, len(tags))
-	validTagNames := make([]string, 0, len(tags))
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	now := time.Now()
-
-	for _, tagName := range tags {
-		d.RLock()
-		nodeID, ok := d.nodeIDs[tagName]
-		d.RUnlock()
-
-		if !ok {
-			continue
-		}
-		readValues = append(readValues, &ua.ReadValueID{
-			NodeID:       nodeID,
-			AttributeID:  ua.AttributeIDValue,
-			DataEncoding: &ua.QualifiedName{},
-		})
-		validTagNames = append(validTagNames, tagName)
-	}
-
-	if len(readValues) == 0 {
+	plan := index.plan(tags, size)
+	if len(plan.tags) == 0 {
 		return nil, fmt.Errorf("no valid tags found in request")
 	}
 
-	d.RLock()
-	batchSize := d.maxBatchSize
-	d.RUnlock()
-
-	chunks := chunkReadValues(readValues, batchSize)
-	results := make([]core.TagValue, 0, len(readValues))
+	results := make([]core.TagValue, len(plan.tags))
 	offset := 0
-	for _, chunk := range chunks {
-		req := &ua.ReadRequest{
+	for _, chunk := range plan.chunks {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		d.RLock()
+		current := client == d.client && index == d.opcuaReadIndex && d.GetStateLocked() == core.StateConnected
+		d.RUnlock()
+		if !current {
+			return nil, fmt.Errorf("opcua: client changed during read")
+		}
+		resp, err := send(client, ctx, &ua.ReadRequest{
 			NodesToRead:        chunk,
 			TimestampsToReturn: ua.TimestampsToReturnBoth,
+		})
+		end := offset + len(chunk)
+		if err == nil {
+			err = assembleReadResults(resp, plan.tags[offset:end], now, results[offset:end])
 		}
-
-		resp, err := client.Read(ctx, req)
 		if err != nil {
 			d.RecordError()
 			d.Lock()
 			d.SetLastErrorLocked(err.Error())
 			d.Unlock()
-
-			// Check if connection is lost and trigger reconnect. The guard
-			// ignores errors from a client that has already been replaced by
-			// a reconnect.
-			if util.IsConnectionError(err) {
+			if ctx.Err() == nil && util.IsConnectionError(err) {
 				d.handleConnLostIfCurrent(client)
 			}
 			return nil, fmt.Errorf("opcua batch read failed: %w", err)
 		}
-
-		results = append(results, d.assembleReadResults(resp, validTagNames[offset:offset+len(chunk)], now)...)
-		offset += len(chunk)
+		offset = end
 	}
 
-	d.AddReadCount(uint64(len(results)))
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	d.Lock()
+	defer d.Unlock()
+	if client != d.client || index != d.opcuaReadIndex || d.GetStateLocked() != core.StateConnected {
+		return nil, fmt.Errorf("opcua: client changed during read")
+	}
+	d.AddReadCount(uint64(len(results)))
 	d.SetLastRead(now)
-	d.Unlock()
-
 	return results, nil
 }
 
-// chunkReadValues splits readValues into chunks of at most size nodes,
-// preserving order. A non-positive size yields a single chunk; empty
-// input yields no chunks.
+// A non-positive size yields a single chunk; empty input yields no chunks.
 func chunkReadValues(readValues []*ua.ReadValueID, size int) [][]*ua.ReadValueID {
 	if size <= 0 || len(readValues) <= size {
 		if len(readValues) == 0 {
@@ -104,39 +148,32 @@ func chunkReadValues(readValues []*ua.ReadValueID, size int) [][]*ua.ReadValueID
 	return slices.Collect(slices.Chunk(readValues, size))
 }
 
-// assembleReadResults maps a ReadResponse to TagValues: timestamps are the
-// local receive time `now` (good and bad points alike), and non-OK statuses
-// map to QualityBad and drop the value.
-func (d *OPCUADriver) assembleReadResults(resp *ua.ReadResponse, validTagNames []string, now time.Time) []core.TagValue {
-	results := make([]core.TagValue, 0, len(resp.Results))
-	for i, r := range resp.Results {
-		tagName := validTagNames[i]
-		d.RLock()
-		tagCfg := d.tags[tagName]
-		d.RUnlock()
-
-		dt, _ := core.ParseDataType(tagCfg.Type)
-
-		if r.Status != ua.StatusOK {
-			results = append(results, core.TagValue{
-				Tag:       tagName,
-				Quality:   core.QualityBad,
-				Timestamp: now,
-				Error:     fmt.Errorf("opcua status: %v", r.Status),
-			})
-			continue
-		}
-
-		val := r.Value.Value()
-		val = util.ApplyTransform(val, tagCfg.Scale, tagCfg.Offset)
-
-		results = append(results, core.TagValue{
-			Tag:       tagName,
-			Value:     val,
-			Type:      dt,
-			Quality:   core.QualityGood,
-			Timestamp: now,
-		})
+func assembleReadResults(resp *ua.ReadResponse, tags []*opcuaTag, now time.Time, results []core.TagValue) error {
+	if resp == nil {
+		return fmt.Errorf("missing OPC UA read response")
 	}
-	return results
+	if resp.ResponseHeader != nil && resp.ResponseHeader.ServiceResult != ua.StatusOK {
+		return resp.ResponseHeader.ServiceResult
+	}
+	if len(resp.Results) != len(tags) {
+		return fmt.Errorf("invalid OPC UA result count: got %d, want %d", len(resp.Results), len(tags))
+	}
+	for i, r := range resp.Results {
+		if r == nil {
+			return fmt.Errorf("missing OPC UA data value at position %d", i)
+		}
+		tag := tags[i]
+		v := core.TagValue{Tag: tag.name, Timestamp: now, Quality: core.QualityBad}
+		switch {
+		case r.Status != ua.StatusOK:
+			v.Error = fmt.Errorf("opcua status: %v", r.Status)
+		case r.Value == nil || r.Value.Value() == nil:
+			v.Error = fmt.Errorf("opcua: missing value for tag %s", tag.name)
+		default:
+			v.Value = util.ApplyTransform(r.Value.Value(), tag.scale, tag.offset)
+			v.Type, v.Quality = tag.dt, core.QualityGood
+		}
+		results[i] = v
+	}
+	return nil
 }

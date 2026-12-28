@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -76,6 +77,65 @@ func TestListTagsWithoutDriverPreservesAllIdentities(t *testing.T) {
 	}
 }
 
+func TestBoundedTagListingNegotiation(t *testing.T) {
+	points := make([]string, 51)
+	for i := range points {
+		points[i] = samplePoint("plc", "A", fmt.Sprintf("tag%02d", i), "uint64", "9007199254740993")
+	}
+	var headers []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		accept := r.Header.Get("Accept")
+		headers = append(headers, accept)
+		if accept != "" {
+			_, _ = fmt.Fprintf(w, `{"scope":{"driver":"plc"},"matched":51,"truncated":true,"items":[%s]}`, strings.Join(points[:50], ","))
+			return
+		}
+		_, _ = io.WriteString(w, sampleSnapshot("plc", points...))
+	}))
+	t.Cleanup(srv.Close)
+	s := &server{base: srv.URL, client: srv.Client()}
+	for _, limit := range []int{1, 50} {
+		text, bad := stdioTool(t, s, "list_tags", fmt.Sprintf(`{"driver":"plc","limit":%d}`, limit))
+		var result snapshotResult
+		if bad || json.Unmarshal([]byte(text), &result) != nil || result.Matched != 51 || result.Returned != limit ||
+			len(result.Tags) != limit || result.Complete == nil || *result.Complete || !strings.Contains(result.Note, "of 51") ||
+			string(result.Tags["tag00"].Value) != "9007199254740993" {
+			t.Fatalf("invalid listing: %s", text)
+		}
+	}
+	tagsFromStdio(t, s, "list_tags", `{"driver":"plc"}`, 51, true)
+	tagsFromStdio(t, s, "list_tags", `{"driver":"plc","tag":"tag50","limit":1}`, 1, true)
+	tagsFromStdio(t, s, "read_tag", `{"driver":"plc","tag":"tag50"}`, 1, true)
+	const profile = "application/json; profile=corec-point-list"
+	if !slices.Equal(headers, []string{profile, profile, "", "", ""}) {
+		t.Fatalf("unexpected Accept headers: %v", headers)
+	}
+}
+
+func TestListingCoverageCannotWidenScopeOrHideMissingRows(t *testing.T) {
+	p := samplePoint("plc", "A", "temp", "int16", "22")
+	valid := `{"scope":{"driver":"plc"},"matched":1,"truncated":false,"items":[` + p + `]}`
+	for _, body := range []string{
+		strings.Replace(valid, `"matched":1`, `"matched":2`, 1),
+		strings.Replace(valid, `"truncated":false`, `"truncated":true`, 1),
+		strings.Replace(valid, `"driver":"plc"`, `"driver":"other"`, 1),
+		strings.Replace(valid, `"items":`, `"points":[],"complete":true,"items":`, 1),
+		strings.Replace(valid, `"matched":1`, `"matched":2`, 1)[:len(valid)-2] + "," + p + `]}`,
+	} {
+		srv, paths := fakeCoreC(t, 200, body)
+		s := &server{base: srv.URL, secret: "sekrit", client: srv.Client()}
+		if text, bad := stdioTool(t, s, "list_tags", `{"driver":"plc","limit":1}`); !bad || len(*paths) != 1 {
+			t.Fatalf("bad listing accepted or retried: %s %v", text, *paths)
+		}
+	}
+	srv, paths := fakeCoreC(t, 200, valid)
+	s := &server{base: srv.URL, secret: "sekrit", client: srv.Client()}
+	tagsFromStdio(t, s, "list_tags", `{"driver":"plc","limit":1}`, 1, true)
+	if _, bad := stdioTool(t, s, "read_tag", `{"driver":"plc","tag":"temp"}`); !bad || len(*paths) != 2 {
+		t.Fatal("listing accepted as exact read or retried")
+	}
+}
+
 func TestTagFiltersNeverBroadenMalformedInput(t *testing.T) {
 	srv, paths := fakeCoreC(t, 200, sampleSnapshot(""))
 	s := &server{base: srv.URL, secret: "sekrit", client: srv.Client()}
@@ -86,12 +146,12 @@ func TestTagFiltersNeverBroadenMalformedInput(t *testing.T) {
 			}
 		}
 	}
-	for _, args := range []string{`{"driver":1}`, `{"tag":[]}`, `{"driver":" "}`, `{"tag":null}`} {
+	for _, args := range []string{`{"driver":1}`, `{"tag":[]}`, `{"driver":" "}`, `{"tag":null}`, `{"limit":0}`, `{"limit":51}`, `{"limit":null}`, `{"limit":true}`, `{"limit":1.5}`, `{"limit":"1"}`} {
 		if text, bad := stdioTool(t, s, "list_tags", args); !bad {
 			t.Error(args, text)
 		}
 	}
-	for _, args := range []string{`{}`, `{"driver":"plc"}`, `{"tag":"temp"}`} {
+	for _, args := range []string{`{}`, `{"driver":"plc"}`, `{"tag":"temp"}`, `{"driver":"plc","tag":"temp","limit":1}`} {
 		if text, bad := stdioTool(t, s, "read_tag", args); !bad {
 			t.Error(args, text)
 		}

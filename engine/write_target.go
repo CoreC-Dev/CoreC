@@ -11,7 +11,7 @@ import (
 
 // prepareDriverWrite binds the command to a single addressable target.
 // The original command remains the source of the audit and dead letter.
-func prepareDriverWrite(cmd core.WriteCommand, caps core.DriverCapabilities, tags []core.TagConfig, cache *LatestCache) (core.WriteCommand, error) {
+func prepareDriverWrite(cmd core.WriteCommand, caps core.DriverCapabilities, tags installedTags, cache *LatestCache) (core.WriteCommand, error) {
 	if strings.TrimSpace(cmd.Driver) == "" || strings.TrimSpace(cmd.Tag) == "" {
 		return cmd, fmt.Errorf("driver and tag are required")
 	}
@@ -33,7 +33,7 @@ func prepareDriverWrite(cmd core.WriteCommand, caps core.DriverCapabilities, tag
 	if !cache.matchesWriteTarget(cmd.Driver, cmd.Device, cmd.Tag) {
 		return cmd, fmt.Errorf("ambiguous or unmatched device for tag %q", cmd.Tag)
 	}
-	tag, err := writableTag(tags, cmd.Tag)
+	tag, err := tags.writable(cmd.Tag)
 	if err != nil {
 		return cmd, err
 	}

@@ -46,7 +46,7 @@ func (s *server) verifyWrite(args map[string]any) string {
 	if !target.accepts(kind, value, raw) {
 		return "type or inverse scale/offset does not fit the configured register"
 	}
-	data, issue := s.snapshot(driver, false)
+	data, issue := s.snapshot(driver, writeSnapshot)
 	if issue != "" {
 		return "cannot verify tag snapshot: " + issue
 	}
