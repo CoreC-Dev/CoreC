@@ -11,6 +11,9 @@ import (
 
 func decodeS7Buffer(buf []byte, addr s7Address, dt core.DataType, h *gos7.Helper) (any, error) {
 	if addr.isBit {
+		if len(buf) == 0 || dt != core.TypeBool {
+			return nil, fmt.Errorf("s7: bit address requires bool and one byte")
+		}
 		return h.GetBoolAt(buf[0], addr.bit), nil
 	}
 
@@ -66,6 +69,12 @@ func decodeS7TypedValue(buf []byte, addr s7Address, dt core.DataType, h *gos7.He
 	case core.TypeFloat64:
 		return h.GetLRealAt(buf, 0), nil
 	case core.TypeString:
+		if len(buf) < 2 {
+			return nil, fmt.Errorf("s7: buffer too small for string header")
+		}
+		if buf[1] > buf[0] || int(buf[1]) > len(buf)-2 {
+			return nil, fmt.Errorf("s7: invalid string length %d in %d bytes", buf[1], len(buf))
+		}
 		return h.GetStringAt(buf, 0), nil
 	default:
 		// Unsupported types (int64, uint64, bytes, and any unknown type) must
