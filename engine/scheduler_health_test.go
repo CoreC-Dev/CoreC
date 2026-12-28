@@ -95,6 +95,9 @@ func TestSchedulerHealthConcurrentReads(t *testing.T) {
 		prev = h.OverrunsTotal
 	}
 	<-done
+	if r.readFailuresTotal != ticks || r.errCount != 0 {
+		t.Fatalf("recovery must reset the log window only: failures=%d window=%d", r.readFailuresTotal, r.errCount)
+	}
 	if got := s.Health()[0]; got.Degraded || got.ConsecutiveErrors != 0 || got.OverrunsTotal != ticks {
 		t.Fatalf("recovered health: %+v", got)
 	}

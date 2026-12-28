@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/CoreC-Dev/CoreC/common/util"
 	"github.com/CoreC-Dev/CoreC/core"
@@ -147,8 +148,20 @@ func (r *taskRunner) gateTriggerTags(ctx context.Context, task core.ScheduleTask
 	return p
 }
 
-func (r *taskRunner) readCycle(ctx context.Context, read func(context.Context, string, []string) ([]core.TagValue, error)) ([]core.TagValue, *triggerPlan, error) {
+// Timer delivery can lag its deadline when the process is stalled. Never
+// initiate another read once the original cycle budget has been spent.
+func readBudgetError(ctx context.Context, stage string) error {
 	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%s: %w", stage, err)
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= 0 {
+		return fmt.Errorf("%s: %w", stage, context.DeadlineExceeded)
+	}
+	return nil
+}
+
+func (r *taskRunner) readCycle(ctx context.Context, read func(context.Context, string, []string) ([]core.TagValue, error)) ([]core.TagValue, *triggerPlan, error) {
+	if err := readBudgetError(ctx, "before first read"); err != nil {
 		return nil, nil, err
 	}
 	if r.gate == nil {
@@ -170,7 +183,7 @@ func (r *taskRunner) readCycle(ctx context.Context, read func(context.Context, s
 	// This also covers missing replies, expiry between passes and a reload
 	// that retires the task while the read is still in flight.
 	g.invalidateTags(p.read)
-	if err := ctx.Err(); err != nil {
+	if err := readBudgetError(ctx, "before detail read"); err != nil {
 		return p.conditions, &p, errors.Join(p.err, err)
 	}
 	detail, err := read(ctx, r.task.Driver, p.read)

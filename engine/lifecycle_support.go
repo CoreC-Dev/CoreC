@@ -178,6 +178,9 @@ func (l *lifecycleSupport) readFromDriver(ctx context.Context, driver string, ta
 	if !ok {
 		return nil, fmt.Errorf("driver not found: %s", driver)
 	}
+	if err := readBudgetError(ctx, "before driver I/O"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	values, err := d.Read(ctx, tags)
 	// Observe read latency in both the global aggregate histogram and

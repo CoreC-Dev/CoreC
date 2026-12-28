@@ -37,6 +37,13 @@ type scheduler struct {
 	wg sync.WaitGroup
 }
 
+// Only the task goroutine and its synchronous read callback access these
+// timestamps. A delayed tick and time spent preparing a timeout are distinct.
+type readTiming struct {
+	tick, start, ready time.Time
+	budget             time.Duration
+}
+
 type taskRunner struct {
 	task   core.ScheduleTask
 	cancel context.CancelFunc
@@ -64,9 +71,12 @@ type taskRunner struct {
 	// skipped counts cycles with one or more suppressed details.
 	skipped atomic.Uint64
 
-	lastErrLog time.Time
-	lastErrMsg string
-	errCount   uint64
+	timing readTiming
+
+	lastErrLog        time.Time
+	lastErrMsg        string
+	errCount          uint64 // throttled log window only
+	readFailuresTotal uint64 // all failed cycles, including recovered failures
 
 	// Overrun throttling state. overrunCount is the windowed counter
 	// printed by the throttled log (reset each time the log fires);
@@ -297,6 +307,10 @@ func (s *scheduler) runTask(ctx context.Context, runner *taskRunner) {
 	const degradeAfterErrors = 5
 	degradedInterval := max(interval*10, 10*time.Second)
 
+	readTimeout := task.ReadTimeout
+	if readTimeout <= 0 {
+		readTimeout = interval
+	}
 	for {
 		var tick time.Time
 		select {
@@ -316,15 +330,9 @@ func (s *scheduler) runTask(ctx context.Context, runner *taskRunner) {
 			continue
 		}
 
-		start := time.Now()
-
-		// Execute read with timeout. Use the task's ReadTimeout if
-		// configured (>0), otherwise fall back to the interval.
-		readTimeout := task.ReadTimeout
-		if readTimeout <= 0 {
-			readTimeout = interval
-		}
+		runner.timing = readTiming{tick: tick, start: time.Now(), budget: readTimeout}
 		readCtx, readCancel := context.WithTimeout(ctx, readTimeout)
+		runner.timing.ready = time.Now()
 
 		values, plan, err := runner.readCycle(readCtx, s.readFunc)
 		readCancel()
@@ -332,7 +340,7 @@ func (s *scheduler) runTask(ctx context.Context, runner *taskRunner) {
 			return
 		}
 
-		latency := time.Since(start)
+		latency := time.Since(runner.timing.start)
 		s.logOverrunIfNeeded(runner, task, latency, interval)
 
 		if err != nil {
@@ -367,6 +375,9 @@ func (s *scheduler) logOverrunIfNeeded(runner *taskRunner, task core.ScheduleTas
 		"task", task.ID,
 		"latency", latency,
 		"interval", interval,
+		"tick_delay", runner.timing.start.Sub(runner.timing.tick),
+		"context_setup", runner.timing.ready.Sub(runner.timing.start),
+		"read_timeout", runner.timing.budget,
 		"occurrences", runner.overrunCount,
 	)
 	runner.lastOverrunLog = time.Now()
@@ -378,6 +389,7 @@ func (s *scheduler) logOverrunIfNeeded(runner *taskRunner, task core.ScheduleTas
 func handleReadError(runner *taskRunner, task core.ScheduleTask, err error, interval, degradedInterval time.Duration, degradeAfterErrors int, errorThrottleWindow time.Duration, ticker *time.Ticker) {
 	errMsg := err.Error()
 	runner.errCount++
+	runner.readFailuresTotal++
 	now := time.Now()
 
 	// Log immediately on first failure or when error message changes,
@@ -387,7 +399,11 @@ func handleReadError(runner *taskRunner, task core.ScheduleTask, err error, inte
 			"task", task.ID,
 			"driver", task.Driver,
 			"error", err,
+			"tick_delay", runner.timing.start.Sub(runner.timing.tick),
+			"context_setup", runner.timing.ready.Sub(runner.timing.start),
+			"read_timeout", runner.timing.budget,
 			"repeated_count", runner.errCount,
+			"read_failures_total", runner.readFailuresTotal,
 		)
 		runner.lastErrLog = now
 		runner.lastErrMsg = errMsg
@@ -419,6 +435,7 @@ func handleRecovery(runner *taskRunner, task core.ScheduleTask, interval time.Du
 	slog.Info("read recovered",
 		"task", task.ID,
 		"driver", task.Driver,
+		"read_failures_total", runner.readFailuresTotal,
 	)
 	runner.inError = false
 	runner.lastErrMsg = ""
