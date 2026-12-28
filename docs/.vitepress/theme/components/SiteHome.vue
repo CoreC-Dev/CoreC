@@ -7,6 +7,10 @@ import RuleTuner from './RuleTuner.vue'
 import ControlFlow from './ControlFlow.vue'
 import DeliveryDemo from './DeliveryDemo.vue'
 import Icon from './SiteIcon.vue'
+import { useHomeMotion } from './homeMotion'
+
+const home = ref<HTMLElement>()
+const { paused, playing, logo } = useHomeMotion(home)
 
 const { isDark } = useData()
 const repo = 'https://github.com/CoreC-Dev/CoreC'
@@ -37,6 +41,23 @@ const menuButton = ref<HTMLButtonElement>()
 const active = ref('overview')
 const header = ref<HTMLElement>()
 const atTop = ref(true)
+const compact = ref(false)
+let menuMedia: MediaQueryList
+function resizeMenu() {
+  compact.value = menuMedia.matches
+  expanded.value = false
+}
+
+function switchTheme() {
+  const toggle = () => { isDark.value = !isDark.value }
+  if (!playing.value || !document.startViewTransition) return toggle()
+  const transition = document.startViewTransition(async () => {
+    toggle()
+    await nextTick()
+  })
+  // A newer click can supersede the snapshot. The theme update still runs.
+  void transition.ready.catch(() => {})
+}
 
 function dismissMenu() {
   if (!expanded.value) return
@@ -47,17 +68,31 @@ function closeOutside(event: Event) {
   if (!header.value?.contains(event.target as Node)) expanded.value = false
 }
 let landmarks: HTMLElement[] = []
+let starts: number[] = []
+let sizes: ResizeObserver | undefined
+function measureSections() {
+  const y = window.scrollY
+  starts = landmarks.map(node => node.getBoundingClientRect().top + y)
+  syncSection()
+}
 function syncSection() {
-  const marker = window.innerHeight * .35
-  const bounds = landmarks.map(node => node.getBoundingClientRect())
+  const y = window.scrollY
+  const marker = y + window.innerHeight * .35
   let index = 0
-  while (index < bounds.length - 1 && bounds[index + 1].top <= marker) index++
+  while (index < starts.length - 1 && starts[index + 1] <= marker) index++
   active.value = landmarks[index].id
-  atTop.value = bounds[0].top >= -18
+  atTop.value = y <= 18
 }
 
 onMounted(() => {
+  menuMedia = matchMedia('(max-width: 1030px)')
+  resizeMenu()
+  menuMedia.addEventListener('change', resizeMenu)
   landmarks = sections.map(({ id }) => document.getElementById(id)!)
+  if (window.ResizeObserver) {
+    sizes = new ResizeObserver(measureSections)
+    for (const node of landmarks) sizes.observe(node)
+  }
   // Keep the router's initial scroll instant until the enhanced stage has its final height.
   const hash = location.hash
   const target = landmarks.find(node => `#${node.id}` === hash)
@@ -66,39 +101,44 @@ onMounted(() => {
     if (target && location.hash === hash && history.state?.scrollPosition == null) {
       target.scrollIntoView({ behavior: 'instant' })
     }
-    syncSection()
+    measureSections()
     ready.value = true
   }))
-  syncSection()
-  window.addEventListener('scroll', syncSection, { passive: true })
-  window.addEventListener('resize', syncSection)
+  measureSections()
+  window.addEventListener('scroll', sizes ? syncSection : measureSections, { passive: true })
+  window.addEventListener('resize', measureSections)
   document.addEventListener('pointerdown', closeOutside)
   document.addEventListener('focusin', closeOutside)
 })
 onUnmounted(() => {
-  window.removeEventListener('scroll', syncSection)
-  window.removeEventListener('resize', syncSection)
+  sizes?.disconnect()
+  menuMedia.removeEventListener('change', resizeMenu)
+  window.removeEventListener('scroll', sizes ? syncSection : measureSections)
+  window.removeEventListener('resize', measureSections)
   document.removeEventListener('pointerdown', closeOutside)
   document.removeEventListener('focusin', closeOutside)
 })
 </script>
 
 <template>
-  <div class="corec-site" :class="{ ready }">
+  <div class="corec-site" ref="home" :class="{ ready, playing, paused }">
     <a class="site-skip" href="#overview" target="_self">跳到主要内容</a>
     <header ref="header" class="masthead" :class="{ solid: !atTop || expanded }" @keydown.esc="dismissMenu">
       <div class="site-width masthead-bar">
         <a href="#overview" target="_self" class="wordmark" aria-label="CoreC 首页" @click="expanded = false">
-          <img :src="withBase('/favicon.svg')" alt="" width="42" height="42"/>CoreC
+          <img :src="logo" alt="" width="42" height="42"/>CoreC
         </a>
         <button class="site-icon menu-toggle" type="button" ref="menuButton" aria-controls="main-menu" :aria-expanded="expanded" :aria-label="expanded ? '收起菜单' : '展开菜单'" @click="expanded = !expanded">
-          <Icon :name="expanded ? 'close' : 'menu'"/>
+          <Icon name="menu"/><Icon name="close"/>
         </button>
-        <nav id="main-menu" aria-label="官网导航" :class="{ expanded }">
+        <nav id="main-menu" aria-label="官网导航" :class="{ expanded }" :inert="compact && !expanded">
           <a v-for="item in sections" :key="item.id" :aria-current="active === item.id ? 'location' : undefined" :href="`#${item.id}`" target="_self" @click="expanded = false">{{ item.name }}</a>
         </nav>
         <div class="utilities">
-          <button type="button" class="site-icon appearance" aria-label="切换明暗主题" :aria-pressed="isDark" title="切换明暗主题" @click="isDark = !isDark">
+          <button type="button" class="site-icon motion-control" :aria-label="paused ? '播放首页动效' : '暂停首页动效'" :title="paused ? '播放首页动效' : '暂停首页动效'" @click="paused = !paused">
+            <Icon name="pause"/><Icon name="play"/>
+          </button>
+          <button type="button" class="site-icon appearance" aria-label="切换明暗主题" :aria-pressed="isDark" title="切换明暗主题" @click="switchTheme">
             <Icon class="sun" name="sun"/><Icon class="moon" name="moon"/>
           </button>
           <a class="site-icon github" :href="repo" target="_blank" rel="noopener" aria-label="CoreC GitHub 仓库" title="GitHub">
@@ -112,15 +152,29 @@ onUnmounted(() => {
     </header>
 
     <main>
-      <SignalStage v-slot="{ trace }">
+      <SignalStage :paused="paused" v-slot="{ trace }">
         <ProtocolFlow :trace="trace"/>
       </SignalStage>
       <RuleTuner/>
       <ControlFlow/>
       <DeliveryDemo/>
 
-      <section id="deploy" tabindex="-1" class="site-width site-section deployment" aria-labelledby="deploy-title">
-        <h2 class="site-title" id="deploy-title">独立运行，<br>也能嵌入你的应用。</h2>
+      <section id="deploy" tabindex="-1" class="chapter" aria-labelledby="deploy-title">
+        <div class="sheet site-width deployment">
+        <div class="deploy-intro">
+          <div>
+            <p class="site-kicker">部署与集成</p>
+            <h2 class="site-title" id="deploy-title">独立运行，<br>也能嵌入你的应用。</h2>
+          </div>
+          <div class="blueprint" aria-hidden="true">
+            <svg viewBox="0 0 460 160" fill="none">
+              <path v-for="n in 8" :key="n" :d="`M0 ${n * 18}H50C120 ${n * 18} 124 80 204 80H256C336 80 340 ${n * 18} 410 ${n * 18}H460`" class="track" opacity=".24"/>
+              <path v-for="n in [2, 5, 7]" :key="`flow-${n}`" :d="`M0 ${n * 18}H50C120 ${n * 18} 124 80 204 80H256C336 80 340 ${n * 18} 410 ${n * 18}H460`" class="spark" pathLength="100" :style="{ animationDelay: `${-n * .6}s` }"/>
+              <path v-for="i in 4" :key="`ring-${i}`" d="M230 4 296 42V118L230 156 164 118V42Z" :transform="`translate(230 80) scale(${.58 + i * .104}) translate(-230 -80)`" class="track" :opacity=".56 - i * .1"/>
+            </svg>
+            <img :src="logo" alt="" width="100" height="100"/>
+          </div>
+        </div>
         <div class="modes">
           <div>
             <h3>独立服务</h3>
@@ -139,11 +193,13 @@ onUnmounted(() => {
           <a :href="docs('api/overview')">REST API</a><a :href="docs('api/websocket')">WebSocket</a>
           <a :href="docs('guide/mcp')">MCP</a><a href="https://dash.liusy.eu.org/" target="_blank" rel="noopener">Dashboard <Icon name="external"/></a>
         </nav>
+        </div>
       </section>
 
-      <section id="resources" tabindex="-1" aria-labelledby="docs-title">
-        <div class="site-width site-section resources">
+      <section id="resources" class="chapter" tabindex="-1" aria-labelledby="docs-title">
+        <div class="sheet site-width resources">
           <div>
+            <img class="resource-mark" :src="logo" alt="" width="76" height="76"/>
             <h2 class="site-title" id="docs-title"><span>开始使用</span> CoreC</h2>
             <p class="site-body">手边没有 PLC？用仓库里的模拟器，在本机读到第一条数据。</p>
             <a class="text-link" :href="docs('guide/quickstart')">跟着示例做一次 <Icon name="arrow"/></a>
@@ -160,7 +216,7 @@ onUnmounted(() => {
     <footer class="site-footer">
       <div class="site-width">
         <div class="end-links">
-          <span>Connect · Collect · Control</span>
+          <span class="mantra" lang="en">Connect <i/> Collect <i/> Control</span>
           <a :href="repo" target="_blank" rel="noopener">GitHub <Icon name="external"/></a>
           <a :href="`${repo}-Dashboard`" target="_blank" rel="noopener">Dashboard 源码 <Icon name="external"/></a>
           <a :href="docs('license')">MIT 许可证</a>

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { withBase } from 'vitepress'
 import Icon from './SiteIcon.vue'
+import { useChoice } from './homeMotion'
 
 const actions = [
   { name: '转发', key: 'forward', icon: 'arrow', color: 'var(--blue)', result: '指定系统' },
@@ -59,7 +60,7 @@ const cases = [
     targets: [mes-http, cloud-mqtt]`,
   },
 ]
-const choice = ref(2)
+const { current: choice, choose } = useChoice(2)
 const example = computed(() => cases[choice.value])
 const active = (key: string) => example.value.keys.includes(key)
 const arcs = actions.map((_, i) => {
@@ -70,11 +71,12 @@ const arcs = actions.map((_, i) => {
 </script>
 
 <template>
-  <section class="site-width site-section routing" id="rules" tabindex="-1" aria-labelledby="rules-title">
+  <section class="chapter" id="rules" tabindex="-1" aria-labelledby="rules-title">
+    <div class="sheet site-width routing">
     <header>
       <p class="site-kicker">规则引擎</p>
       <h2 class="site-title" id="rules-title">哪些数据要上传？<br>在现场就能决定。</h2>
-      <p class="site-body">按设备、点位或数值范围筛选数据。规则按优先级匹配，一条读数可以先触发告警，再继续发给生产系统。</p>
+      <p class="site-body">按设备、点位或数值范围筛选数据。规则按优先级匹配，同一条读数也能先告警、再转发。</p>
     </header>
     <div class="fan" aria-label="五种规则动作" role="group">
       <svg viewBox="0 0 415 400" preserveAspectRatio="none" aria-hidden="true" fill="none">
@@ -82,10 +84,11 @@ const arcs = actions.map((_, i) => {
           <linearGradient id="rule-light"><stop stop-color="#7249f6" stop-opacity="0"/><stop offset=".5" stop-color="#6588f5"/><stop offset="1" stop-color="#09b8ba"/></linearGradient>
         </defs>
         <path v-for="n in 21" :key="n" :d="`M0 ${118+n*7.5} C50 ${25+n*16} 98 ${315-n*10} 160 200`" stroke="url(#rule-light)" opacity=".65"/>
+        <path class="spark track incoming" pathLength="100" d="M0 200C50 201 98 205 160 200"/>
         <g v-for="(action,i) in actions" :key="action.key" :style="{ color: action.color }" :class="{ lit: active(action.key) }">
           <path v-for="strand in arcs[i].bundle" :key="strand" class="track" :d="strand" stroke-width=".85" opacity=".4"/>
           <path :d="arcs[i].path" class="track" stroke-width="1.5"/>
-          <path v-if="active(action.key)" class="spark track" :key="choice" :d="arcs[i].path" pathLength="100"/>
+          <path v-if="active(action.key)" class="spark track" :d="arcs[i].path" pathLength="100"/>
         </g>
       </svg>
       <div class="prism" aria-hidden="true">
@@ -99,59 +102,81 @@ const arcs = actions.map((_, i) => {
       </div>
     </div>
     <div class="cases" role="group" aria-label="选择规则应用场景">
-      <button v-for="(item,i) in cases" :key="item.label" type="button" :aria-pressed="i === choice" @click="choice = i">
+      <button v-for="(item,i) in cases" :key="item.label" type="button" v-bind="choose(i)">
         <Icon name="arrow"/>{{ item.label }}
       </button>
     </div>
     <div class="answer">
-      <p role="status" aria-atomic="true">{{ example.result }}</p>
+      <p role="status" aria-atomic="true"><span class="cc-change" :key="choice">{{ example.result }}</span></p>
       <details>
-        <summary>查看对应规则</summary>
-        <pre><code>{{ example.yaml }}</code></pre>
+        <summary><Icon name="arrow"/>查看对应规则</summary>
+        <pre><code :key="choice" class="cc-change">{{ example.yaml }}</code></pre>
         <p>独立的 YAML 片段，目标名称需与已配置的传输通道一致。</p>
       </details>
       <a class="section-link text-link" :href="withBase('/guide/rules.html')">了解规则引擎 <Icon name="arrow"/></a>
+    </div>
     </div>
   </section>
 </template>
 
 <style scoped>
-.routing { border-block: 1px solid var(--line); display: grid; grid-template-columns: 40% 55%; grid-template-areas: 'copy art' 'choices art' 'choices result'; justify-content: space-between; align-items: start; }
+.routing {
+  --fan-height: clamp(18rem, min(32vw, 46svh), 30rem);
+  display: grid; grid-template-columns: 40% 55%; grid-template-areas: 'copy art' 'choices art'; grid-template-rows: max-content 1fr;
+  justify-content: space-between; align-items: start; align-content: start;
+  /* Center the closed composition; expanding the example only grows downwards. */
+  padding-block: max(3.5svh, (var(--screen) - var(--bar) - var(--fan-height) - 11rem) / 2) 3.5svh;
+}
 header { grid-area: copy; }
 h2 { font-size: clamp(1.85rem, 3.4vw, 3.45rem); }
-.fan { grid-area: art; display: grid; grid-template-rows: repeat(5, 1fr); height: clamp(22rem, 30vw, 30rem); position: relative; }
+.fan { grid-area: art; display: grid; grid-template-rows: repeat(5, 1fr); height: var(--fan-height); position: relative; }
 .fan > svg { position: absolute; top: 0; width: 55%; height: 100%; overflow: visible; }
-.fan g { opacity: .17; transition: opacity .65s; }
+.fan g { opacity: .17; transition: opacity var(--settle) var(--ease); }
 .fan g.lit { opacity: 1; }
-.fan .spark { stroke-width: 3.8; }
+.fan .spark { stroke-width: 4; animation-delay: .8s; }
+.fan .incoming { color: var(--violet); animation-delay: -.18s; }
 .prism { position: absolute; left: 21.2%; top: 50%; width: 12%; aspect-ratio: 1; translate: -50% -50%; }
 .prism i { position: absolute; inset: 0; border-radius: 24%; transform: translateX(calc(var(--n) * 6%)) rotate(45deg); border: 1px solid #4686e4; background: linear-gradient(135deg, #4abaf634, #6660f51c); }
 .prism i:last-child { background: linear-gradient(110deg, #607bfc, #28c8bd); border: 1px solid #ffffffa3; box-shadow: -8px 12px 44px #387fee55; }
 .prism i:last-child::after { content: ''; position: absolute; inset: 36%; border-radius: 50%; background: white; box-shadow: 0 0 12px white; }
 .branch { margin-left: 52%; display: grid; grid-template-columns: auto 1fr auto; gap: clamp(.55rem, 1.2vw, 1.2rem); align-items: center; position: relative; color: var(--body); }
-.branch i { display: grid; place-items: center; width: clamp(2.35rem, 3.65vw, 3.6rem); aspect-ratio: 1; color: var(--tone); background: var(--paper); border: 1px solid var(--line); border-radius: 50%; transition: background .45s, color .45s, scale .5s var(--ease); scale: 1; }
+.branch i { display: grid; place-items: center; width: clamp(2.35rem, 3.65vw, 3.6rem); aspect-ratio: 1; color: var(--tone); background: var(--paper); border: 1px solid var(--line); border-radius: 50%; transition: background-color var(--quick) var(--ease), color var(--quick) var(--ease), border-color var(--quick) var(--ease), scale var(--settle) var(--ease); scale: 1; }
 .branch svg { width: 51%; height: 51%; }
 .branch.lit { color: var(--ink); }
 .lit i { background: var(--tone); color: var(--paper); border-color: transparent; scale: 1.1; }
 .branch strong { font-size: clamp(1rem,1.35vw,1.32rem); font-weight: 540; line-height: 1.3; }
 .branch small { display: block; margin-top: .24rem; color: var(--muted); text-transform: capitalize; font-size: .78em; font-weight: 450; }
 .branch span { font-size: clamp(.85rem,1.12vw,1rem); }
-.lit strong { font-weight: 680; }
-.cases { grid-area: choices; display: grid; margin-top: clamp(2rem, 4vw, 4rem); }
-.cases button { display: flex; align-items: center; gap: .85rem; min-height: clamp(3.4rem,4.35vw,4.4rem); border-bottom: 1px solid var(--line); font-size: clamp(.94rem,1.35vw,1.23rem); text-align: left; color: var(--body); transition: color .32s; }
+.branch { transition: color var(--quick) var(--ease); }
+.cases { grid-area: choices; display: grid; margin-top: clamp(1.65rem, 4svh, 4rem); }
+.cases button { display: flex; align-items: center; gap: .85rem; min-height: clamp(3.1rem, 7svh, 4.4rem); border-bottom: 1px solid var(--line); font-size: clamp(.94rem,1.35vw,1.23rem); text-align: left; color: var(--body); position: relative; font-weight: 510; }
 .cases button:first-child { border-top: 1px solid var(--line); }
 .cases button:is(:hover,[aria-pressed=true]) { color: var(--accent); }
-.cases button[aria-pressed=true] { font-weight: 600; }
-.cases svg { opacity: 0; translate: -.5rem; transition: opacity .45s, translate .5s var(--ease); }
+.cases svg { opacity: 0; translate: -.5rem; transition: opacity var(--quick) var(--ease), translate var(--settle) var(--ease); }
 .cases button[aria-pressed=true] svg { opacity: 1; translate: 0; }
-.answer { grid-area: result; padding-top: 2rem; color: var(--body); line-height: 1.85; }
+.answer { grid-area: art; margin-top: var(--fan-height); padding-top: 1.7svh; color: var(--body); line-height: 1.85; }
 .answer > p { min-height: 3.7em; text-wrap: pretty; }
 .answer details { margin-top: .7rem; }
-.answer summary { cursor: pointer; font-weight: 550; font-size: .95rem; width: fit-content; padding-block: .5rem; color: var(--ink); }
-.answer summary::marker { color: var(--accent); }
-.answer pre { margin-block: .75rem; padding: 1.25rem; border-radius: .85rem; background: var(--panel); border: 1px solid var(--line); color: var(--ink); font-size: clamp(.8rem, 1vw, .95rem); line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.answer summary { display: flex; align-items: center; gap: .35rem; cursor: pointer; font-weight: 550; font-size: .95rem; width: fit-content; padding-block: .5rem; color: var(--ink); list-style: none; }
+.answer summary::-webkit-details-marker { display: none; }
+.answer summary svg { width: 1rem; color: var(--accent); transition: rotate var(--settle) var(--ease); }
+.answer details[open] summary svg { rotate: 90deg; }
+.answer summary:hover { color: var(--accent); }
+.answer .cc-change { display: block; }
+.answer pre { font-size: clamp(.8rem, 1vw, .95rem); line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.answer code { margin-block: .75rem; padding: 1.25rem; border-radius: .85rem; background: var(--panel); border: 1px solid var(--line); color: var(--ink); min-height: calc(10lh + 2.5rem + 3px); }
+@media (max-width: 400px) { .answer code { min-height: calc(12lh + 2.5rem + 2px); } }
 .answer details p { font-size: .86rem; margin-bottom: .65rem; }
 @media (prefers-reduced-motion: no-preference) {
+  @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+    details::details-content {
+      interpolate-size: allow-keywords; overflow: clip; height: 0; opacity: 0;
+      transition: height var(--settle) var(--ease), opacity var(--quick) var(--ease), content-visibility var(--settle) allow-discrete;
+    }
+    details[open]::details-content { height: auto; opacity: 1; }
+  }
+  .prism { animation: refract 3.6s ease-in-out infinite var(--clock, paused); }
+  @keyframes refract { 50% { scale: 1.1; } }
   @supports (animation-timeline: view()) and (animation-range: entry) {
     .fan { view-timeline: --fan; }
     .fan > svg, .prism i { animation: spread var(--ease) both; animation-timeline: --fan; animation-range: entry 4% entry 83%; }
@@ -169,17 +194,24 @@ h2 { font-size: clamp(1.85rem, 3.4vw, 3.45rem); }
   .prism { left: 19.3%; }
 }
 @media (max-width: 780px) {
-  .routing { grid-template-columns: 100%; grid-template-areas: 'copy' 'art' 'choices' 'result'; }
-  .fan { height: clamp(17rem, 70vw, 22rem); margin-top: 1.65rem; }
+  .routing { --fan-height: clamp(13rem, 26svh, 22rem); grid-template-columns: 100%; grid-template-rows: auto; grid-template-areas: 'copy' 'art' 'choices' 'result'; padding-block: max(1.35rem, (var(--screen) - var(--bar) - var(--fan-height) - 29rem) / 2) 1.35rem; }
+  header p.site-body { font-size: .94rem; }
+  .fan { margin-top: .95rem; }
   .branch { margin-left: 43%; }
   .branch i { width: 2rem; }
   .fan > svg { width: 46%; }
   .prism { left: 17.8%; width: 13%; }
-  .cases { margin-top: 1.8rem; }
-  .cases button { min-height: 3rem; }
+  .cases { margin-top: 1rem; grid-template-columns: repeat(2, 1fr); column-gap: .7rem; }
+  .cases button { min-height: 3.25rem; justify-content: center; font-size: clamp(.83rem,3.48vw,.97rem); text-wrap: balance; text-align: center; }
+  .cases button:first-child { border-top: 0; }
+  .cases button::after { content: ''; position: absolute; inset: auto 0 -1px; height: 2px; background: var(--accent); scale: 0 1; transition: scale var(--settle) var(--ease); }
+  .cases button[aria-pressed=true]::after { scale: 1; }
+  .cases svg { display: none; }
   .branch strong { font-size: .94rem; }
-  .answer { padding-top: 1.3rem; }
-  .answer > p { font-size: .95rem; min-height: 5.55em; }
+  .answer { grid-area: result; margin-top: 0; padding-top: .85rem; display: grid; }
+  .answer > p { font-size: .94rem; min-height: 5.25em; line-height: 1.75; }
+  .answer details, .answer .text-link { margin-top: .35rem; grid-area: 2 / 1; align-self: start; }
+  .answer .text-link { justify-self: end; font-size: .9rem; }
 }
 @media (max-width: 360px) {
   .branch { margin-left: 37%; }

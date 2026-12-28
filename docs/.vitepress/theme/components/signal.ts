@@ -36,8 +36,10 @@ export function paintSignal(ctx: CanvasRenderingContext2D, width: number, height
   const x0 = plot.x * progress
   const w = width * flow + plot.width * progress
   const count = values.length - 1
-  const segments = count * Math.max(4, Math.ceil(w / (count * 6)))
-  const strands = compact ? 56 : 86
+  // Keep each sample on an actual vertex. A stable subdivision avoids changing
+  // the silhouette by a few pixels every time a gesture crosses a size step.
+  const segments = count * Math.max(2, Math.ceil(width / (count * 14)))
+  const strands = compact ? 24 : 30
   const unit = Math.min(1.3, Math.max(.68, width / 1400))
   const spectrum = ctx.createLinearGradient(x0, 0, x0 + w, 0)
   colors.forEach((color, i) => spectrum.addColorStop(i / (colors.length - 1), color))
@@ -67,34 +69,48 @@ export function paintSignal(ctx: CanvasRenderingContext2D, width: number, height
     ctx.globalAlpha = 1
   }
   if (!flow) return
-  ctx.globalCompositeOperation = dark ? 'lighter' : 'source-over'
+  // Draw a single alpha mask, then apply the spectrum once. Filling between
+  // adjacent contours replaces dozens of overlapping, wide gradient strokes.
+  const edge = new Float32Array(segments + 1)
+  const row = new Float32Array(segments + 1)
+  const lights: number[] = []
+  ctx.strokeStyle = ctx.fillStyle = '#fff'
+  ctx.lineWidth = Math.min(.85, unit) / ctx.getTransform().a
   for (let j = 0; j <= strands; j++) {
     const z = j / strands
-    ctx.beginPath()
-    for (let i = 0; i <= segments; i++) ctx.lineTo(positions[i].px, curve(i, z))
-    // Alternating bands of translucent glass, hairline contours and light.
     const glint = Math.pow(Math.cos(z * 10 + time * .55), 8)
-    ctx.strokeStyle = j % 17 === 8 ? '#fff' : spectrum
-    ctx.lineWidth = unit * (1 + glint * .72) + progress
-    ctx.globalAlpha = (.23 + glint * .51) * flow * (dark ? .53 : 1)
-    ctx.stroke()
-    if (j % 3 === 0) {
-      ctx.globalAlpha = (.041 + glint * .14) * flow * (dark ? .38 : 1)
-      ctx.strokeStyle = spectrum
-      ctx.lineWidth = unit * (19 + 12 * glint) * flow + .1
-      ctx.stroke()
+    ctx.beginPath()
+    for (let i = 0; i <= segments; i++) {
+      row[i] = curve(i, z)
+      ctx.lineTo(positions[i].px, row[i])
     }
-    if (j % 7 === 0) {
-      const i = Math.floor(((j * .618 + time * (.27 + z * .18)) % 1) * segments)
-      const { px } = positions[i]
-      const py = curve(i, z)
-      ctx.globalAlpha = flow
-      ctx.beginPath()
-      ctx.arc(px, py, unit * 2.5, 0, Math.PI * 2)
-      ctx.fillStyle = '#fff'
-      ctx.fill()
+    ctx.globalAlpha = (.35 + glint * .63) * flow * (dark ? .68 : 1)
+    ctx.stroke()
+    if (j % 6 === 0) {
+      if (j) {
+        for (let i = segments; i >= 0; i--) ctx.lineTo(positions[i].px, edge[i])
+        ctx.globalAlpha = (.11 + glint * .15) * flow * (dark ? .68 : 1)
+        ctx.fill()
+      }
+      edge.set(row)
+    }
+    if (j % 4 === 0) {
+      const at = ((j * .618 + time * (.15 + z * .09)) % 1) * segments
+      const i = Math.floor(at)
+      lights.push(x0 + w * at / segments, row[i] + (row[i + 1] - row[i]) * (at - i))
     }
   }
+  ctx.globalAlpha = 1
+  ctx.globalCompositeOperation = 'source-in'
+  ctx.fillStyle = spectrum
+  ctx.fillRect(x0, 0, w, height)
   ctx.globalCompositeOperation = 'source-over'
+  ctx.globalAlpha = flow
+  ctx.fillStyle = '#fff'
+  for (let i = 0; i < lights.length; i += 2) {
+    ctx.beginPath()
+    ctx.arc(lights[i], lights[i + 1], unit * 2.25, 0, Math.PI * 2)
+    ctx.fill()
+  }
   ctx.globalAlpha = 1
 }

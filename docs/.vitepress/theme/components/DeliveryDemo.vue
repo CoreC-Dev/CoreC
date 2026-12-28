@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { withBase } from 'vitepress'
 import Icon from './SiteIcon.vue'
+import { useChoice, useMark } from './homeMotion'
+
+const logo = useMark()
 
 const situations = [
   { key: 'device', label: '设备离线', action: '退避重连', note: '一台 PLC 失去连接，驱动在后台自动重连，逐渐拉长尝试间隔。连续失败达到设定次数后，断路器转入低频重试。' },
@@ -11,7 +14,7 @@ const situations = [
   { key: 'buffer', label: '网络中断', action: '本地缓冲', note: '主备站都无法确认时，启用磁盘缓冲的 CoreC 会把未确认的批次留在本地。空间有限，缓冲满时会淘汰旧批次。' },
   { key: 'replay', label: '网络恢复', action: '自动补发', note: '网络恢复后，CoreC 通过原通道补发缓冲数据，保留采集时间。此前若只是回执丢失，接收端仍需去重。' },
 ]
-const state = ref('buffer')
+const { current: state, choose } = useChoice('buffer')
 const scene = computed(() => situations.find(item => item.key === state.value)!)
 const inputs = computed(() => [
   { label: 'PLC', status: state.value === 'device' ? '重连中' : '' },
@@ -35,45 +38,45 @@ const status = computed(() => [
 </script>
 
 <template>
-  <section id="resilience" class="delivery" tabindex="-1" aria-labelledby="resilience-title">
-    <div class="site-width">
+  <section id="resilience" class="chapter delivery" tabindex="-1" aria-labelledby="resilience-title">
+    <div class="sheet site-width">
       <header>
         <p class="site-kicker">可靠运行</p>
         <h2 class="site-title" id="resilience-title">设备会掉线，网络也会中断。</h2>
       </header>
       <div class="simulation">
         <div class="conditions" role="group" aria-label="模拟现场状况">
-          <button v-for="item in situations" :key="item.key" type="button" :aria-pressed="state === item.key" @click="state = item.key">
+          <button v-for="item in situations" :key="item.key" type="button" v-bind="choose(item.key)">
             {{ item.label }}<span>{{ item.action }}</span><Icon name="arrow"/>
           </button>
         </div>
         <div class="model">
           <div class="network" :class="state" aria-hidden="true">
             <div class="devices">
-              <div v-for="item in inputs" :key="item.label" :class="{ affected: item.status }"><Icon name="device"/>{{ item.label }}<small>{{ item.status }}</small></div>
+              <div v-for="item in inputs" :key="item.label" :class="{ affected: item.status }"><Icon name="device"/>{{ item.label }}<small class="cc-change" :key="item.status">{{ item.status }}</small></div>
             </div>
             <div class="bus">
               <svg viewBox="0 0 1000 350" preserveAspectRatio="none" fill="none">
                 <g v-for="(path, i) in paths" :key="path" :class="status[i]">
                   <path :d="path" class="track cable"/>
-                  <path v-if="status[i] === 'live'" :key="state" :d="path" :class="['track','spark',{ back: i === 5 && state === 'replay' }]" pathLength="100"/>
+                  <path v-if="status[i] === 'live'" :key="i === 5 ? state : i" :d="path" :class="['track','spark',{ back: i === 5 && state === 'replay' }]" pathLength="100"/>
                 </g>
               </svg>
               <div class="processor">
                 <svg viewBox="-140 -140 280 280" fill="none">
-                  <g :key="state"><circle v-for="j in 10" :key="j" :r="48 + j * 9" :opacity=".45 - .04 * j" :stroke-dasharray="j % 2 ? '1 4' : 'none'" stroke="currentColor"/></g>
+                  <g><circle v-for="j in 10" :key="j" :r="48 + j * 9" :opacity=".45 - .04 * j" :stroke-dasharray="j % 2 ? '1 4' : 'none'" stroke="currentColor"/></g>
                 </svg>
-                <img width="100" height="100" :src="withBase('/favicon.svg')" alt=""/>
+                <img width="100" height="100" :src="logo" alt=""/>
               </div>
-              <div class="disk"><span :key="state"><i v-for="n in 12" :key="n" :style="{ '--n': n }"/></span>磁盘缓冲</div>
+              <div class="disk"><span :key="status[5]"><i v-for="n in 12" :key="n" :style="{ '--n': n }"/></span>磁盘缓冲</div>
             </div>
             <div class="servers">
-              <div v-for="(item,i) in outputs" :key="item.label" :class="status[i+3]"><Icon name="cloud"/>{{ item.label }}<small>{{ item.status }}</small></div>
+              <div v-for="(item,i) in outputs" :key="item.label" :class="status[i+3]"><Icon name="cloud"/>{{ item.label }}<small class="cc-change" :key="item.status">{{ item.status }}</small></div>
             </div>
           </div>
           <div class="cause" role="status" aria-atomic="true">
-            <strong>模拟 · {{ scene.label }}</strong>
-            <p>{{ scene.note }}</p>
+            <strong class="cc-change" :key="scene.label">模拟 · {{ scene.label }}</strong>
+            <p class="cc-change" :key="scene.key">{{ scene.note }}</p>
           </div>
         </div>
       </div>
@@ -83,33 +86,36 @@ const status = computed(() => [
 </template>
 
 <style scoped>
-.delivery { --accent: #78edd2; color: #f4f8fc; background: radial-gradient(ellipse 47% 57% at 67% 45%, #103347, transparent), #070f1a; padding-block: clamp(5rem,8vw,8.5rem); text-align: center; isolation: isolate; }
-.simulation { display: grid; grid-template-columns: 31% 60%; align-items: center; justify-content: space-between; margin: clamp(2.2rem, 5.2vw, 5.5rem) 0 2.8rem; }
+.delivery { --accent: #78edd2; color: #f4f8fc; background: radial-gradient(ellipse 47% 57% at 67% 45%, #103347, transparent), #070f1a; text-align: center; isolation: isolate; }
+.sheet { display: flex; flex-direction: column; justify-content: center; padding-block: clamp(1.25rem, 3.4svh, 4rem); }
+.simulation { display: grid; grid-template-columns: 31% 60%; align-items: center; justify-content: space-between; margin: 4svh 0 2.6svh; }
 .conditions { display: grid; border-top: 1px solid #fff2; }
-button { display: grid; grid-template-columns: 1fr auto 1.25rem; align-items: center; gap: .8rem; text-align: left; min-height: clamp(3.8rem, 5.3vw, 5.3rem); font-weight: 520; font-size: clamp(1rem, 1.32vw, 1.28rem); border-bottom: 1px solid #fff2; transition: color .3s, border-color .3s; }
-button span { color: #afc2d7; font-size: .85em; font-weight: 440; }
-button svg { opacity: 0; translate: -.5rem; transition: opacity .4s, translate .45s var(--ease); }
+button { display: grid; grid-template-columns: 1fr auto 1.25rem; align-items: center; gap: .8rem; text-align: left; min-height: clamp(3.6rem, 8.8svh, 5.6rem); font-weight: 520; font-size: clamp(1rem, 1.32vw, 1.28rem); border-bottom: 1px solid #fff2; position: relative; }
+button span { color: #afc2d7; font-size: .85em; font-weight: 440; transition: color var(--quick) var(--ease); }
+button svg { opacity: 0; translate: -.5rem; transition: opacity var(--quick) var(--ease), translate var(--settle) var(--ease); }
 button[aria-pressed=true], button:hover { color: var(--accent); border-color: currentColor; }
 button[aria-pressed=true] svg { opacity: 1; translate: 0; }
 button[aria-pressed=true] span { color: currentColor; }
-.network { position: relative; display: grid; grid-template-columns: 5.2rem 1fr 5.2rem; height: clamp(19rem, 24vw, 24rem); }
+.network { position: relative; display: grid; grid-template-columns: 5.2rem 1fr 5.2rem; height: clamp(15rem, 35svh, 24rem); }
 .network::before { content: ''; position: absolute; inset: -25% -10%; background: radial-gradient(circle, #91d8ff5c .75px, transparent 1px) 50% / 16px 16px; mask-image: radial-gradient(ellipse closest-side, black 10%, transparent); z-index: -1; }
 .devices, .servers { display: grid; grid-auto-rows: 1fr; align-items: center; }
 .devices { margin-block: -4%; }
-.devices > div, .servers > div { display: grid; justify-items: center; gap: .3rem; font-size: .96rem; transition: color .45s; position: relative; }
+.devices > div, .servers > div { display: grid; justify-items: center; gap: .3rem; font-size: .96rem; transition: color var(--quick) var(--ease); position: relative; }
 .devices svg, .servers svg { width: 2rem; height: 2rem; stroke-width: 1.35; }
 small { position: absolute; top: 100%; font-size: .82em; }
 .bus { position: relative; display: grid; place-items: center; }
 .bus > svg { position: absolute; width: 100%; height: 100%; overflow: visible; }
-g { transition: color .44s; }
+g { transition: color var(--quick) var(--ease); }
 .live { color: var(--accent); }
 .standby { color: #9fb3c7; }
 .offline, .affected { color: #ffc381; }
-.cable { stroke-width: 1.5; filter: drop-shadow(0 0 5px #55e7d7b0); }
-.offline .cable, .standby .cable, .affected .cable { stroke-dasharray: 3 7; opacity: .65; filter: none; }
+.cable { stroke-width: 1.5; transition: opacity var(--quick) var(--ease); }
+.offline .cable, .standby .cable, .affected .cable { stroke-dasharray: 3 7; opacity: .65; }
 .standby .cable { opacity: .3; }
-.spark { stroke: white; filter: drop-shadow(0 0 5px #7bfde1); }
-g:nth-child(n+4) .spark { animation-delay: .7s; }
+.bus .spark { stroke: white; }
+g:nth-child(2) .spark { animation-delay: .28s; }
+g:nth-child(3) .spark { animation-delay: .56s; }
+g:nth-child(n+4) .spark { animation-delay: 1.15s; }
 .replay g:nth-child(6) .back { animation-direction: reverse; animation-delay: 0s; }
 .processor { position: absolute; width: clamp(4.7rem, 8vw, 8.5rem); aspect-ratio: 1; display: grid; place-items: center; background: #0a222f; border-radius: 50%; box-shadow: 0 0 0 1px #74f6ef4d, 0 0 4rem #37e7da47; }
 .processor svg { position: absolute; width: 265%; color: var(--accent); }
@@ -119,34 +125,46 @@ g:nth-child(n+4) .spark { animation-delay: .7s; }
 .disk i { width: clamp(4px,.44vw,7px); height: 1rem; border-radius: 2px; background: #314859; }
 .buffer .disk i { background: #8cf7df; box-shadow: 0 0 12px #78e9ff55; }
 .cause { width: min(100%, 37rem); margin: 3.6rem auto 0; text-align: center; line-height: 1.85; }
-.cause strong { font-size: 1.05rem; font-weight: 570; }
+.cause strong { display: block; font-size: 1.05rem; font-weight: 570; }
 .cause p { color: #bfd0df; font-size: clamp(.94rem, 1.14vw, 1.08rem); margin: .58rem auto 0; text-wrap: balance; min-height: 5.55em; }
 @media (prefers-reduced-motion: no-preference) {
-  .processor g { transform-origin: center; animation: radiate 1.6s var(--ease); }
-  @keyframes radiate { from { scale: .42; opacity: 0; } }
-  .buffer .disk i { animation: fill .32s calc(.85s + var(--n) * 65ms) both; }
-  .replay .disk i { animation: fill .35s calc(var(--n) * 65ms) reverse both; }
-  @keyframes fill { from { background: #314859; } to { background: #8cf7df; } }
+  .processor svg { animation: sweep 48s linear infinite var(--clock, paused); }
+  @keyframes sweep { to { rotate: 1turn; } }
+  .playing .disk i { transition: background-color var(--quick) var(--ease), box-shadow var(--quick) var(--ease); }
+  .playing .buffer .disk i { transition-delay: calc(200ms + var(--n) * 65ms); }
+  .playing .replay .disk i { transition-delay: calc((12 - var(--n)) * 65ms); }
+  @starting-style {
+    .playing .buffer .disk i { background: #314859; box-shadow: none; }
+    .playing .replay .disk i { background: #8cf7df; }
+  }
 }
 @media (max-width: 1040px) {
   .simulation { grid-template-columns: 35% 59%; }
   button { gap: .6rem; }
   .network { grid-template-columns: 4rem 1fr 4rem; }
 }
+@media (min-width: 821px) and (max-height: 820px) {
+  .sheet { padding-block: 1rem; }
+  .simulation { margin: 2.6svh 0 1.25svh; }
+  .network { height: max(14rem, 33svh); }
+  .cause { margin-top: 3.2rem; }
+  .cause p { font-size: .94rem; line-height: 1.7; min-height: 5.1em; }
+}
 @media (max-width: 820px) {
-  .simulation { grid-template-columns: 100%; margin-bottom: 1.4rem; gap: 2.35rem; }
-  .delivery { padding-block: 4rem; }
+  .simulation { grid-template-columns: 100%; margin: 1.2rem 0 .5rem; gap: 1.35rem; }
+  .sheet { padding-block: 1.5rem; }
   .site-title { font-size: clamp(1.55rem,6.8vw,2.4rem); }
   .conditions { grid-template-columns: repeat(3,1fr); gap: 0 .65rem; border: 0; }
-  button { display: flex; flex-direction: column; justify-content: center; align-items: center; min-height: 4.9rem; gap: .2rem; font-size: clamp(.79rem, 3.6vw, 1rem); }
+  button { display: flex; flex-direction: column; justify-content: center; align-items: center; min-height: 3.95rem; gap: .2rem; font-size: clamp(.79rem, 3.6vw, 1rem); }
   button svg { display: none; }
-  button[aria-pressed=true] { border-bottom-width: 3px; }
+  button::after { content: ''; position: absolute; inset: auto 0 -1px; height: 2px; background: var(--accent); scale: 0 1; transition: scale var(--settle) var(--ease); }
+  button[aria-pressed=true]::after { scale: 1; }
   .model { max-width: 35rem; width: 100%; margin-inline: auto; }
-  .network { height: 16rem; grid-template-columns: 3.5rem 1fr 3.5rem; }
+  .network { height: clamp(12.7rem, 26svh, 16rem); grid-template-columns: 3.5rem 1fr 3.5rem; }
   .devices > div, .servers > div { font-size: .84rem; gap: .16rem; }
   .devices svg, .servers svg { width: 1.6rem; height: 1.6rem; }
   .processor { width: 4.35rem; }
-  .cause { margin-top: 3rem; }
-  .cause p { min-height: 7.4em; }
+  .cause { margin-top: 3.3rem; }
+  .cause p { min-height: 5.55em; }
 }
 </style>
