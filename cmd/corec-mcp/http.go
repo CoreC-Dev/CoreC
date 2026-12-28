@@ -27,6 +27,10 @@ func (s *server) context() context.Context {
 }
 
 func (s *server) exchange(method, path string, payload []byte) restReply {
+	return s.exchangeAccept(method, path, payload, "")
+}
+
+func (s *server) exchangeAccept(method, path string, payload []byte, accept string) restReply {
 	if len(payload) > 1<<20 {
 		return restReply{issue: "request exceeds the control-plane size limit"}
 	}
@@ -36,6 +40,9 @@ func (s *server) exchange(method, path string, payload []byte) restReply {
 		return restReply{issue: "invalid control-plane request"}
 	}
 	req.Header.Set("Authorization", "Bearer "+s.secret)
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
 	if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")
 		req.GetBody = nil // never replay the command body

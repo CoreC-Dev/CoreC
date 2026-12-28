@@ -85,7 +85,7 @@ func (s *server) serve(in io.Reader, out io.Writer) error {
 				pending.Delete(call.key)
 			}
 			if resp != nil {
-				if err := writeJSON(w, worker.safeMCPResponse(resp)); err != nil {
+				if err := writeJSON(w, worker.safeMCPResponseFor(call.req, resp)); err != nil {
 					stop()
 					done <- err
 					return

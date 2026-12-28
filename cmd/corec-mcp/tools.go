@@ -90,6 +90,7 @@ func (s *server) toolDefinitionSpecs() []toolDef {
 				"driver": strProp("optional exact driver name"),
 				"device": strProp("optional exact nonblank device name"),
 				"tag":    strProp("optional tag name substring"),
+				"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": maxTagList, "description": "Optional maximum rows after filtering (1–50). Omit for the existing client default. Check matched, returned and complete before drawing conclusions."},
 			}, nil),
 		},
 		{

@@ -1,7 +1,7 @@
 {
   "comment": "Generated from toolDefs() by cmd/corec-mcp/tools_manifest_test.go; do not edit by hand. Rewrite with: go test ./cmd/corec-mcp -run TestToolsManifest -update",
   "contract_version": "2",
-  "contract_sha256": "sha256:c1dcf587f279ac66eac26ada41b599dba350bb01ca9a33ca79e038d1c3cfc667",
+  "contract_sha256": "sha256:ac48957eadd9fd130e25bbe6c4429a8ad59424fc1370bad88439258a10e05ba6",
   "tools": [
     {
       "name": "ack_alert",
@@ -279,6 +279,12 @@
           "driver": {
             "description": "optional exact driver name",
             "type": "string"
+          },
+          "limit": {
+            "description": "Optional maximum rows after filtering (1–50). Omit for the existing client default. Check matched, returned and complete before drawing conclusions.",
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
           },
           "tag": {
             "description": "optional tag name substring",

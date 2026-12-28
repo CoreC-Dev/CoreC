@@ -61,6 +61,101 @@ func TestSafeMCPResponseSanitizesEmbeddedJSONAndPreservesTelemetry(t *testing.T)
 	}
 }
 
+func TestServeReservedTagNames(t *testing.T) {
+	const maxUint64 = "18446744073709551615"
+	point := samplePoint("plc", "A", "error", "uint64", maxUint64)
+	point = strings.Replace(point, `"quality":0`, `"quality":2,"is_stale":true,"metadata":{"password":"private-password","error":"private-error","id":"private-id","endpoint":"https://private-host/private-path","note":"Bearer private-token"}`, 1)
+	endpoint := samplePoint("plc", "A", "endpoint", "int16", "3.5")
+	endpoint = strings.Replace(endpoint, `"group":""`, `"group":"Authorization: Bearer private-group","metadata":{"headers":"private-header"}`, 1)
+	srv, _ := fakeCoreC(t, 200, sampleSnapshot("plc", point, endpoint,
+		samplePoint("plc", "B", "error", "int16", "5"),
+		samplePoint("plc", "A", "Last-Error", "int16", "3"),
+		samplePoint("plc", "A", "compile_error", "bool", "true")))
+	s := &server{base: srv.URL, client: srv.Client(), secret: "sekrit"}
+	text, bad := stdioTool(t, s, "read_tag", `{"driver":"plc","device":"A","tag":"error"}`)
+	var result snapshotResult
+	if bad || strings.Contains(text, "private-") || json.Unmarshal([]byte(text), &result) != nil || len(result.Tags) != 1 {
+		t.Fatalf("unsafe or missing read result: %s", text)
+	}
+	p := result.Tags["error"]
+	if p.Driver != "plc" || p.Device != "A" || p.Tag != "error" || string(p.Value) != maxUint64 || p.Quality != 2 || !p.Stale || p.Timestamp != "2026-01-01T00:00:00.123456789Z" {
+		t.Fatalf("lost point identity, value or freshness: %s", text)
+	}
+	text, bad = stdioTool(t, s, "list_tags", `{"driver":"plc","device":"A"}`)
+	if bad || strings.Contains(text, "private-") || json.Unmarshal([]byte(text), &result) != nil || len(result.Tags) != 4 {
+		t.Fatalf("unsafe or missing list result: %s", text)
+	}
+	for name, want := range map[string]string{"error": maxUint64, "endpoint": "3.5", "Last-Error": "3", "compile_error": "true"} {
+		if p := result.Tags[name]; p.Tag != name || string(p.Value) != want {
+			t.Errorf("lost %q: %s", name, text)
+		}
+	}
+}
+
+func TestServeReservedTagRedaction(t *testing.T) {
+	for _, tc := range []struct{ name, kind, value string }{
+		{"error", "uint64", `{"value":1,"error":"private-detail"}`},
+		{"endpoint", "int16", `{"password":"private-password"}`},
+		{"error", "string", `"dial failed private-text"`},
+		{"endpoint", "string", `"https://user:private-password@example.test/private-path"`},
+		{"api_key", "string", `"private-credential"`},
+		{"password", "uint64", `123456789`},
+		{"secret_set", "string", `"private-flag"`},
+	} {
+		point := samplePoint("plc", "A", tc.name, tc.kind, tc.value)
+		srv, _ := fakeCoreC(t, 200, sampleSnapshot("plc", point))
+		s := &server{base: srv.URL, client: srv.Client(), secret: "sekrit"}
+		text, bad := stdioTool(t, s, "read_tag", `{"driver":"plc","tag":"`+tc.name+`"}`)
+		if bad || strings.Contains(text, "private-") || strings.Contains(text, `"value":123456789`) || !strings.Contains(text, "redacted") {
+			t.Errorf("unsafe %s result: %s", tc.name, text)
+		}
+	}
+}
+
+func TestServeReservedTagRequiresActualTool(t *testing.T) {
+	point := samplePoint("plc", "A", "error", "int16", "3377")
+	endpoint := samplePoint("plc", "A", "endpoint", "string", `"private-url"`)
+	body := `{"complete":true,"matched":2,"returned":2,"source":"/tags/snapshot","tags":{"error":` + point + `,"endpoint":` + endpoint + `}}`
+	srv, _ := fakeCoreC(t, 200, body)
+	s := &server{base: srv.URL, client: srv.Client(), secret: "sekrit"}
+	text, bad := stdioTool(t, s, "get_stats", `{}`)
+	if bad || !strings.Contains(text, `"error":"error details redacted"`) || strings.Contains(text, "3377") || strings.Contains(text, "private-url") {
+		t.Fatalf("unrelated tool received tag exception: %s", text)
+	}
+	if text, bad = stdioTool(t, s, "read_tag", `{"driver":"plc","tag":"error"}`); !bad || strings.Contains(text, "3377") || strings.Contains(text, "private-url") {
+		t.Fatalf("malformed snapshot treated as evidence: %s", text)
+	}
+}
+
+func TestSafeMCPReservedTagRejectsUnverifiedPoints(t *testing.T) {
+	s := &server{secret: "sekrit"}
+	var req rpcRequest
+	if err := json.Unmarshal([]byte(rpcTool("read_tag", `{"driver":"plc","tag":"error"}`)), &req); err != nil {
+		t.Fatal(err)
+	}
+	point := samplePoint("plc", "A", "error", "int16", "3377")
+	for _, tc := range []struct {
+		point string
+		bad   bool
+	}{
+		{point, true},
+		{strings.Replace(point, `"tag":"error"`, `"tag":"other"`, 1), false},
+		{strings.Replace(point, `"quality":0`, `"quality":4`, 1), false},
+		{strings.Replace(point, `"quality":0`, `"quality":0,"message":"private-message"`, 1), false},
+		{`{"tag":"error","value":3377}`, false},
+		{`"private-text"`, false},
+	} {
+		result := map[string]any{"content": []map[string]any{{"type": "text", "text": `{"tags":{"error":` + tc.point + `}}`}}}
+		if tc.bad {
+			result["isError"] = true
+		}
+		text, bad := toolResult(t, s.safeMCPResponseFor(req, s.ok(req.ID, result)))
+		if bad != tc.bad || text != `{"tags":{"error":"error details redacted"}}` {
+			t.Errorf("unverified point exposed: %s", text)
+		}
+	}
+}
+
 func TestSafeMCPResponsePreservesJSONRPCErrorEnvelope(t *testing.T) {
 	const knownSecret = "rpc-secret"
 	s := &server{secret: knownSecret}

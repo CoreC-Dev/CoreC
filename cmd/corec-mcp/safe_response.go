@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"io"
 	"net/url"
 	"regexp"
@@ -27,6 +28,10 @@ var (
 // JSON embedded in tool and resource text. Numbers in embedded JSON are parsed
 // with UseNumber, preserving large integer tokens exactly.
 func (s *server) safeMCPResponse(response any) json.RawMessage {
+	return s.safeMCPResponseFor(rpcRequest{}, response)
+}
+
+func (s *server) safeMCPResponseFor(req rpcRequest, response any) json.RawMessage {
 	raw, err := json.Marshal(response)
 	if err != nil || len(raw) > maxSafeResponseBytes {
 		return safeMCPSerializationError(response)
@@ -40,6 +45,9 @@ func (s *server) safeMCPResponse(response any) json.RawMessage {
 	if original, ok := response.(rpcResponse); ok && len(original.ID) > 0 {
 		if object, ok := value.(map[string]any); ok {
 			object["id"] = json.RawMessage(original.ID)
+			if original.Error == nil && req.Method == "tools/call" && bytes.Equal(req.ID, original.ID) {
+				s.markTagToolResult(req.Params, object)
+			}
 		}
 	}
 	safe := s.sanitizeMCPValue(value, 0)
@@ -48,6 +56,85 @@ func (s *server) safeMCPResponse(response any) json.RawMessage {
 		return safeMCPSerializationError(response)
 	}
 	return json.RawMessage(encoded)
+}
+
+// Only the dispatched tag tools produce these markers. Embedded JSON, including
+// strings inside points, always enters the ordinary sanitizer unmarked.
+type tagResultJSON map[string]any
+type reservedTagPoint map[string]any
+
+func (s *server) markTagToolResult(params json.RawMessage, response map[string]any) {
+	var tool struct {
+		Name string `json:"name"`
+	}
+	if jsonv2.Unmarshal(params, &tool) != nil || (tool.Name != "read_tag" && tool.Name != "list_tags") {
+		return
+	}
+	result, _ := response["result"].(map[string]any)
+	content, _ := result["content"].([]any)
+	if len(result) != 1 || len(content) != 1 { // successful tool results contain only content
+		return
+	}
+	item, _ := content[0].(map[string]any)
+	text, ok := item["text"].(string)
+	if !ok || item["type"] != "text" {
+		return
+	}
+	decoded, _ := decodeSafeJSON(text)
+	body, _ := decoded.(map[string]any)
+	tags, _ := body["tags"].(map[string]any)
+	if tags == nil {
+		return
+	}
+	for name, child := range tags {
+		switch normalizedMCPKey(name) {
+		case "error", "last_error", "compile_error", "endpoint":
+			if point, ok := child.(map[string]any); ok && s.projectReservedPoint(name, point) {
+				tags[name] = reservedTagPoint(point)
+			}
+		case "secret_set":
+			// The configuration presence flag is not a telemetry field.
+			tags[name] = redactCredentialValue(child)
+		}
+	}
+	item["text"] = tagResultJSON(body)
+}
+
+func (s *server) projectReservedPoint(name string, point map[string]any) bool {
+	raw, err := json.Marshal(point)
+	if err != nil {
+		return false
+	}
+	p, valid := decodePoint(raw, "")
+	if !valid || p.tag != name {
+		return false
+	}
+	// Integer registers may carry fractional engineering values. Only expose
+	// scalar telemetry, not free-form text, metadata or nested payloads.
+	value := point["value"]
+	if n, ok := value.(json.Number); ok && integerBits[p.kind] != 0 {
+		if _, finite := finiteFloat(n, "float64"); !finite {
+			return false
+		}
+	} else if !validScalar(p.kind, value) && (value != nil || point["quality"] != json.Number("1")) {
+		return false
+	}
+	if _, text := value.(string); text {
+		point["value"] = "[redacted]"
+	}
+	delete(point, "metadata")
+	delete(point, "group")
+	for _, key := range []string{"driver", "device"} {
+		id, _ := point[key].(string)
+		if strings.Contains(id, "//") || (s.secret != "" && strings.Contains(id, s.secret)) {
+			point[key] = "[redacted]"
+		}
+	}
+	return true
+}
+
+func normalizedMCPKey(key string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(key, "-", "_"), " ", "_"))
 }
 
 func safeMCPSerializationError(response any) json.RawMessage {
@@ -73,12 +160,17 @@ func (s *server) sanitizeMCPValue(value any, depth int) any {
 		return "[response omitted: nesting limit]"
 	}
 	switch v := value.(type) {
+	case tagResultJSON:
+		return s.sanitizeMCPJSON(map[string]any(v), depth+1)
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for key, child := range v {
 			safeKey := s.sanitizeMCPText(key, depth+1)
-			normalized := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(key, "-", "_"), " ", "_"))
+			normalized := normalizedMCPKey(key)
+			point, isPoint := child.(reservedTagPoint)
 			switch {
+			case isPoint:
+				out[safeKey] = s.sanitizeMCPValue(map[string]any(point), depth+1)
 			case normalized == "endpoint":
 				out[safeKey] = safeMCPEndpoint(child)
 			case normalized == "last_error" || normalized == "error" || normalized == "compile_error":
@@ -145,6 +237,10 @@ func redactCredentialValue(value any) any {
 }
 
 func safeMCPEndpoint(value any) any {
+	switch value.(type) {
+	case map[string]any, []any:
+		return "[redacted]"
+	}
 	text, ok := value.(string)
 	if !ok || text == "" {
 		return value
@@ -164,6 +260,14 @@ func safeMCPEndpoint(value any) any {
 	return parsed.Host
 }
 
+func (s *server) sanitizeMCPJSON(value any, depth int) string {
+	encoded, err := json.Marshal(s.sanitizeMCPValue(value, depth))
+	if err != nil {
+		return "[response omitted: serialization failure]"
+	}
+	return string(encoded)
+}
+
 func (s *server) sanitizeMCPText(text string, depth int) string {
 	if len(text) > maxSafeResponseBytes {
 		return "[response omitted: size limit]"
@@ -175,11 +279,7 @@ func (s *server) sanitizeMCPText(text string, depth int) string {
 		return text
 	}
 	if structured, ok := decodeSafeJSON(text); ok {
-		encoded, err := json.Marshal(s.sanitizeMCPValue(structured, depth+1))
-		if err == nil {
-			return string(encoded)
-		}
-		return "[response omitted: serialization failure]"
+		return s.sanitizeMCPJSON(structured, depth+1)
 	}
 	if prefix, body, ok := splitStatusBody(text); ok {
 		if body[0] != '{' && body[0] != '[' {

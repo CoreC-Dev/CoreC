@@ -76,6 +76,28 @@
       }
     },
     {
+      "name": "bounded-list-on-original-snapshot",
+      "tool": "list_tags",
+      "args": { "driver": "plc", "limit": 2 },
+      "expect": {
+        "complete": false,
+        "matched": 3,
+        "returned": 2,
+        "points": [["plc", "A", "temp", 11], ["plc", "B", "temp", 22.5]]
+      }
+    },
+    {
+      "name": "apply-device-filter-before-limit",
+      "tool": "list_tags",
+      "args": { "driver": "plc", "device": "B", "limit": 1 },
+      "expect": {
+        "complete": false,
+        "matched": 2,
+        "returned": 1,
+        "points": [["plc", "B", "temp", 22.5]]
+      }
+    },
+    {
       "name": "ambiguous-device",
       "tool": "read_tag",
       "args": { "driver": "plc", "tag": "temp" },
