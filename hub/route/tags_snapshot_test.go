@@ -2,8 +2,11 @@ package route
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sort"
 	"testing"
 	"time"
 
@@ -26,6 +29,52 @@ func (*pointEngine) LatestPoints(driver string) []core.DataPoint {
 		return points[:2]
 	default:
 		return nil
+	}
+}
+
+type listingEngine struct {
+	pointEngine
+	points []core.DataPoint
+}
+
+func (e *listingEngine) LatestPoints(string) []core.DataPoint { return slices.Clone(e.points) }
+
+func listingResponse(t *testing.T) pointList {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/tags/snapshot?driver=d", http.NoBody)
+	req.Header.Set("Accept", pointListProfile)
+	rr := httptest.NewRecorder()
+	getTagSnapshot(rr, req)
+	var res pointList
+	var full tagSnapshot
+	if rr.Code != 200 || rr.Header().Get("Cache-Control") != "no-store" || rr.Header().Get("Vary") != "Accept" || json.Unmarshal(rr.Body.Bytes(), &res) != nil || json.Unmarshal(rr.Body.Bytes(), &full) != nil || full.Points != nil || full.Complete {
+		t.Fatalf("unsafe or malformed listing: %s", rr.Body)
+	}
+	return res
+}
+
+func TestPointListIsAnOrderedPrefixNotAFullSnapshot(t *testing.T) {
+	defer SetEngine(getEngine())
+	e := &listingEngine{}
+	SetEngine(e)
+	for _, n := range []int{0, 1, 49, 50, 51, 1000} {
+		e.points = make([]core.DataPoint, n)
+		for i := range e.points {
+			e.points[i] = core.DataPoint{Driver: "d", Device: fmt.Sprint((n - i) % 4), Tag: fmt.Sprintf("%03d", n-i), Timestamp: time.Unix(1, 0).UTC()}
+		}
+		res := listingResponse(t)
+		if res.Items == nil || len(res.Items) != min(n, 50) || res.Matched != n || res.Truncated != (n > 50) || res.Scope.Driver != "d" {
+			t.Fatal(res)
+		}
+		sort.Slice(e.points, func(i, j int) bool {
+			a, b := &e.points[i], &e.points[j]
+			return a.Device < b.Device || a.Device == b.Device && a.Tag < b.Tag
+		})
+		for i, p := range res.Items {
+			if p.Device != e.points[i].Device || p.Tag != e.points[i].Tag || !p.IsStale {
+				t.Fatalf("n=%d index=%d: %+v", n, i, p)
+			}
+		}
 	}
 }
 

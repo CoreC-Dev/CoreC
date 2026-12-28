@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"reflect"
 	"sync"
 	"testing"
 
@@ -47,6 +48,53 @@ func TestLatestPointsRetainsPhysicalIdentity(t *testing.T) {
 	}
 }
 
+func TestLatestTagPointsMatchesFilteredSnapshot(t *testing.T) {
+	cache := NewLatestCache()
+	for _, driver := range []string{"plc-a", "plc-b"} {
+		for _, tag := range []string{"temp", "Temp", "temp.1", ""} {
+			for i, device := range []string{"", "rack::1", "rack::2", "rack::1"} {
+				cache.Update(core.DataPoint{Driver: driver, Tag: tag, Device: device, Value: i, IsStale: i == 2})
+			}
+		}
+	}
+	check := func(driver, tag string) {
+		t.Helper()
+		want := make(map[[2]string]core.DataPoint)
+		full := cache.latestPoints(driver)
+		for i := range full {
+			p := &full[i]
+			if p.Tag == tag {
+				want[[2]string{p.Driver, p.Device}] = *p
+			}
+		}
+		got := cache.latestTagPoints(driver, tag)
+		for i := range got {
+			p := &got[i]
+			key := [2]string{p.Driver, p.Device}
+			if expected, ok := want[key]; !ok || !reflect.DeepEqual(*p, expected) {
+				t.Fatalf("unexpected or duplicate point for %q/%q: %+v", driver, tag, p)
+			}
+			delete(want, key)
+			p.Value = -1
+		}
+		if len(want) != 0 {
+			t.Fatalf("missing points for %q/%q: %+v", driver, tag, want)
+		}
+	}
+	check("plc-a", "temp")
+	check("", "temp")
+	check("plc-a", "")
+	check("plc-a", "missing")
+	check("missing", "temp")
+	if p, ok := cache.Get("plc-a", "temp"); !ok || p.Value != 3 {
+		t.Fatalf("snapshot mutation changed cache: %+v", p)
+	}
+	cache.DeleteTag("plc-a", "temp")
+	check("", "temp")
+	cache.DeleteDriver("plc-b")
+	check("", "temp")
+}
+
 func TestConcurrentDeviceSnapshots(t *testing.T) {
 	cache := NewLatestCache()
 	var wg sync.WaitGroup
@@ -54,13 +102,16 @@ func TestConcurrentDeviceSnapshots(t *testing.T) {
 		wg.Go(func() {
 			for i := range 500 {
 				cache.Update(core.DataPoint{Driver: "plc", Tag: "temp", Device: device, Value: i})
-				seen := map[string]bool{}
-				for _, point := range cache.latestPoints("") {
-					if seen[point.Device] {
-						t.Errorf("duplicate %q", point.Device)
-						return
+				for _, points := range [][]core.DataPoint{cache.latestPoints(""), cache.latestTagPoints("plc", "temp")} {
+					seen := map[string]bool{}
+					for j := range points {
+						name := points[j].Device
+						if seen[name] {
+							t.Errorf("duplicate %q", name)
+							return
+						}
+						seen[name] = true
 					}
-					seen[point.Device] = true
 				}
 			}
 		})

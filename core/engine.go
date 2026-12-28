@@ -93,6 +93,13 @@ type PointSnapshotProvider interface {
 	LatestPoints(driver string) []DataPoint
 }
 
+// TagSnapshotProvider narrows a point snapshot to one exact tag while
+// retaining every device. Ownership and driver scope match LatestPoints.
+type TagSnapshotProvider interface {
+	PointSnapshotProvider
+	LatestTagPoints(driver, tag string) []DataPoint
+}
+
 // WriteAuditor exposes the bounded write audit history (successes and
 // failures alike, newest first), backing GET /write/history. Optional
 // role, type-asserted by the route layer; not part of Engine.

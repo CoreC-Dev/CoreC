@@ -160,13 +160,27 @@ func (b *snapshotBuilder) collectTagValues() {
 	}
 	threshold := b.eng.StaleThreshold()
 	var points []core.DataPoint
-	if complete {
+	if exact, ok := provider.(core.TagSnapshotProvider); ok && b.req.tag != "" {
+		points = exact.LatestTagPoints(b.req.driver, b.req.tag)
+	} else if complete {
 		points = provider.LatestPoints(b.req.driver)
+		if b.req.tag != "" {
+			matches := points[:0]
+			for i := range points {
+				if points[i].Tag == b.req.tag {
+					matches = append(matches, points[i])
+				}
+			}
+			points = matches
+		}
 	} else {
 		b.gap("tag_value", "legacy name-indexed cache: device coverage unknown")
 		for _, driver := range b.selectedDrivers() {
 			values := b.eng.LatestValues(driver)
 			for name := range values {
+				if b.req.tag != "" && name != b.req.tag {
+					continue
+				}
 				p := values[name]
 				p.Driver = driver
 				p.Tag = name

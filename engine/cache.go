@@ -175,12 +175,22 @@ func (c *LatestCache) GetByDriver(driver string) map[string]core.DataPoint {
 // latestPoints copies each driver under its own read lock. The result is
 // complete for the scanned scope, not an atomic cut across drivers.
 func (c *LatestCache) latestPoints(driver string) []core.DataPoint {
+	return c.snapshotPoints(driver, nil)
+}
+
+// latestTagPoints returns all device identities for the exact tag. An empty
+// driver selects all drivers, as in latestPoints.
+func (c *LatestCache) latestTagPoints(driver, tag string) []core.DataPoint {
+	return c.snapshotPoints(driver, &tag)
+}
+
+func (c *LatestCache) snapshotPoints(driver string, tag *string) []core.DataPoint {
 	points := make([]core.DataPoint, 0)
 	if driver != "" {
 		shard := &c.shards[cacheShardIdx(driver)]
 		shard.mu.RLock()
 		if dc := shard.drivers[driver]; dc != nil {
-			points = dc.appendPoints(points)
+			points = dc.appendPoints(points, tag)
 		}
 		shard.mu.RUnlock()
 		return points
@@ -189,24 +199,36 @@ func (c *LatestCache) latestPoints(driver string) []core.DataPoint {
 		shard := &c.shards[i]
 		shard.mu.RLock()
 		for _, dc := range shard.drivers {
-			points = dc.appendPoints(points)
+			points = dc.appendPoints(points, tag)
 		}
 		shard.mu.RUnlock()
 	}
 	return points
 }
 
-func (dc *driverCache) appendPoints(dst []core.DataPoint) []core.DataPoint {
+func (dc *driverCache) appendPoints(dst []core.DataPoint, tag *string) []core.DataPoint {
 	dc.mu.RLock()
 	defer dc.mu.RUnlock()
-	dst = slices.Grow(dst, len(dc.values))
-	for tag := range dc.values {
-		dst = append(dst, dc.values[tag])
-	}
-	for _, devices := range dc.otherDevices {
-		for name := range devices {
-			dst = append(dst, devices[name])
+	if tag != nil {
+		if point, ok := dc.values[*tag]; ok {
+			others := dc.otherDevices[*tag]
+			dst = slices.Grow(dst, 1+len(others))
+			dst = append(dst, point)
+			dst = appendPointValues(dst, others)
 		}
+		return dst
+	}
+	dst = slices.Grow(dst, len(dc.values))
+	dst = appendPointValues(dst, dc.values)
+	for _, devices := range dc.otherDevices {
+		dst = appendPointValues(dst, devices)
+	}
+	return dst
+}
+
+func appendPointValues(dst []core.DataPoint, values map[string]core.DataPoint) []core.DataPoint {
+	for key := range values {
+		dst = append(dst, values[key])
 	}
 	return dst
 }

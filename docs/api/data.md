@@ -117,6 +117,7 @@ GET /tags/snapshot?driver=plc-a
 - `scope.driver` 为空字符串表示全缓存；指定驱动时回显其名称。没有缓存值时返回 `points: []`，包括不存在的驱动。
 - `complete: true` 表示已遍历该范围的缓存，不表示所有已配置的点都已采集，也不是跨驱动的原子时间截面。不会触发设备读取。
 - 对账使用与 `/tags/stream` 相同的三元组。只有完整且范围与请求一致的响应才能移除范围内缺失的点。请求期间收到的实时更新应保留到下一次对账。
+- 请求头显式指定 `Accept: application/json; profile=corec-point-list` 时返回只读列表：`scope` 与完整快照相同，`matched` 为范围内身份总数，`items` 为同一排序的前 50 项，`truncated` 表示是否还有未返回的项目。此响应没有 `complete` 或 `points`，不能用于写入前检查、确认唯一性或删除缺失点。旧服务可能忽略此请求头并返回完整快照。
 - 只接受无参数或一个非空 `driver`。重复、为空或含其他筛选参数返回 `400`。引擎未实现可选 `core.PointSnapshotProvider` 时返回 `501`。旧服务可能返回 `404`；按名称聚合的 `/tags` 只能补充已知值，不能证明其他身份已被删除。
 
 ## 点表目录 — `GET /tags/catalog`
