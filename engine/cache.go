@@ -2,6 +2,7 @@ package engine
 
 import (
 	"hash/fnv"
+	"maps"
 	"slices"
 	"sort"
 	"sync"
@@ -213,11 +214,18 @@ func (dc *driverCache) appendPoints(dst []core.DataPoint) []core.DataPoint {
 // GetAll projects cached values onto tag names. Collisions are resolved by
 // shard traversal order, then by sorted driver name within each shard.
 func (c *LatestCache) GetAll() map[string]core.DataPoint {
-	all := make(map[string]core.DataPoint)
+	return c.projectNames(nil)
+}
+
+// projectNames reads the requested names (nil means all) in GetAll order.
+// Each driver's names are observed under one lock, not across drivers.
+func (c *LatestCache) projectNames(tags []string) map[string]core.DataPoint {
+	all := make(map[string]core.DataPoint, len(tags))
+	var names []string
 	for i := range c.shards {
 		shard := &c.shards[i]
 		shard.mu.RLock()
-		names := make([]string, 0, len(shard.drivers))
+		names = slices.Grow(names[:0], len(shard.drivers))
 		for name := range shard.drivers {
 			names = append(names, name)
 		}
@@ -225,8 +233,14 @@ func (c *LatestCache) GetAll() map[string]core.DataPoint {
 		for _, name := range names {
 			dc := shard.drivers[name]
 			dc.mu.RLock()
-			for k := range dc.values {
-				all[k] = dc.values[k]
+			if tags == nil {
+				maps.Copy(all, dc.values)
+			} else {
+				for _, tag := range tags {
+					if point, ok := dc.values[tag]; ok {
+						all[tag] = point
+					}
+				}
 			}
 			dc.mu.RUnlock()
 		}
