@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-21T05:25:29Z",
-  "updated_at": "2026-12-27T16:21:29Z",
+  "updated_at": "2026-12-28T05:58:52Z",
   "files": {
     ".editorconfig": {
       "role": "index",
@@ -181,9 +181,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "ae171b691f55bfde9e04ec830642f56da58a39cf87a0ca922bb57dfa86c8e1c3",
-      "size": 159177,
-      "normalized_sha256": "ae171b691f55bfde9e04ec830642f56da58a39cf87a0ca922bb57dfa86c8e1c3"
+      "sha256": "ee60f92c885ec7846dde2a7c172b9ce895e2773d0a2896c7f50463fa2148835f",
+      "size": 160318,
+      "normalized_sha256": "ee60f92c885ec7846dde2a7c172b9ce895e2773d0a2896c7f50463fa2148835f"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1329,11 +1329,23 @@
       "size": 4209,
       "normalized_sha256": "a28ca317a90431807d8ec4bb8df7c0ffcd592ccca63f037b4ebd5fdf06eb4ce4"
     },
+    "docs/.vitepress/theme/components/ChainMap.vue": {
+      "role": "index",
+      "sha256": "c0b29ade52d1860f455695ec82f1e9950f1722f241bb94b392e0b9a9bad5ebf5",
+      "size": 10733,
+      "normalized_sha256": "c0b29ade52d1860f455695ec82f1e9950f1722f241bb94b392e0b9a9bad5ebf5"
+    },
+    "docs/.vitepress/theme/components/ControlFlow.vue": {
+      "role": "index",
+      "sha256": "cf1c64eac448e983109cdc0731eefb0eda808c8b045aaad8f6bd3b123639d784",
+      "size": 7336,
+      "normalized_sha256": "cf1c64eac448e983109cdc0731eefb0eda808c8b045aaad8f6bd3b123639d784"
+    },
     "docs/.vitepress/theme/components/DeliveryDemo.vue": {
       "role": "index",
-      "sha256": "1d2dcf1392a4aa161cfcbae1700d22f60579bc740bea665faeea29ed5709a29e",
-      "size": 9094,
-      "normalized_sha256": "1d2dcf1392a4aa161cfcbae1700d22f60579bc740bea665faeea29ed5709a29e"
+      "sha256": "4c6bf744acf6daafe0c9f606d0411f7059fc5c3e35b0f36bc5b8f3a8dc402615",
+      "size": 10381,
+      "normalized_sha256": "4c6bf744acf6daafe0c9f606d0411f7059fc5c3e35b0f36bc5b8f3a8dc402615"
     },
     "docs/.vitepress/theme/components/DiagramFrame.vue": {
       "role": "index",
@@ -1343,39 +1355,39 @@
     },
     "docs/.vitepress/theme/components/ProtocolFlow.vue": {
       "role": "index",
-      "sha256": "9f4995277f2910bd0554afb81bf543871c9bfa969188f690285fc728a9887e84",
-      "size": 13271,
-      "normalized_sha256": "9f4995277f2910bd0554afb81bf543871c9bfa969188f690285fc728a9887e84"
+      "sha256": "f954fb2e0afd6daa912df505320a9d86266d1741227837ecd2fce9c86ac2a6f9",
+      "size": 15123,
+      "normalized_sha256": "f954fb2e0afd6daa912df505320a9d86266d1741227837ecd2fce9c86ac2a6f9"
     },
     "docs/.vitepress/theme/components/RuleTuner.vue": {
       "role": "index",
-      "sha256": "7c0bd3470511545b3d95790365c7041362a886b06d97c68693fd53025a95ef72",
-      "size": 8580,
-      "normalized_sha256": "7c0bd3470511545b3d95790365c7041362a886b06d97c68693fd53025a95ef72"
+      "sha256": "604f61347e4b9b9147835172fc2fb952258fa58fac261d5d038b96f7cb48b0fd",
+      "size": 10273,
+      "normalized_sha256": "604f61347e4b9b9147835172fc2fb952258fa58fac261d5d038b96f7cb48b0fd"
     },
     "docs/.vitepress/theme/components/SignalStage.vue": {
       "role": "index",
-      "sha256": "b62291415815bc1daf08c9a883989e3ff0f1d8785ce287e027eb1873da0f8b97",
-      "size": 11475,
-      "normalized_sha256": "b62291415815bc1daf08c9a883989e3ff0f1d8785ce287e027eb1873da0f8b97"
+      "sha256": "d16485e693a4b5c606b89d5c2e035b26a46510850a6a27574e09bda2871ea10f",
+      "size": 11623,
+      "normalized_sha256": "d16485e693a4b5c606b89d5c2e035b26a46510850a6a27574e09bda2871ea10f"
     },
     "docs/.vitepress/theme/components/SiteHome.vue": {
       "role": "index",
-      "sha256": "9a4dadc82e3b4379b54697c90a4d6af5bd4f1be376da61a94d4d0e1d17a5c21f",
-      "size": 8231,
-      "normalized_sha256": "9a4dadc82e3b4379b54697c90a4d6af5bd4f1be376da61a94d4d0e1d17a5c21f"
+      "sha256": "7b0550a221b3af5a8d7cdf6d6ffa0f5f9c494b3ddf3e6a468a27fac4c6e9287f",
+      "size": 9944,
+      "normalized_sha256": "7b0550a221b3af5a8d7cdf6d6ffa0f5f9c494b3ddf3e6a468a27fac4c6e9287f"
     },
     "docs/.vitepress/theme/components/SiteIcon.vue": {
       "role": "index",
-      "sha256": "798ff2ece95f17979bb9ccfc551df3448dc4ba5f9b7aff1a4ab6794dfa5581f3",
-      "size": 1102,
-      "normalized_sha256": "798ff2ece95f17979bb9ccfc551df3448dc4ba5f9b7aff1a4ab6794dfa5581f3"
+      "sha256": "ad72053e3928cf4000de36182c4a118d97d425fafdef7d81bd1f7b8b34e3c7f9",
+      "size": 1559,
+      "normalized_sha256": "ad72053e3928cf4000de36182c4a118d97d425fafdef7d81bd1f7b8b34e3c7f9"
     },
     "docs/.vitepress/theme/components/signal.css": {
       "role": "index",
-      "sha256": "df8d28578a7c6b389048b99937465a1b99c3606e291df0de3ca546747a455ceb",
-      "size": 9592,
-      "normalized_sha256": "df8d28578a7c6b389048b99937465a1b99c3606e291df0de3ca546747a455ceb"
+      "sha256": "c89a7036c0b051e82516a1d4dfffffb530a3a7e81f8f9502c385dbd26da743c9",
+      "size": 9902,
+      "normalized_sha256": "c89a7036c0b051e82516a1d4dfffffb530a3a7e81f8f9502c385dbd26da743c9"
     },
     "docs/.vitepress/theme/components/signal.ts": {
       "role": "index",
@@ -1385,9 +1397,9 @@
     },
     "docs/.vitepress/theme/components/site.css": {
       "role": "index",
-      "sha256": "c28d09d7097c5866bf8f31708ed613f6bb877466d2ab6b570d3f3980fe588127",
-      "size": 10362,
-      "normalized_sha256": "c28d09d7097c5866bf8f31708ed613f6bb877466d2ab6b570d3f3980fe588127"
+      "sha256": "4f55a08abe34704dd464e19eaac7138ad49f32e580f4a6076cf12a9f86af03d4",
+      "size": 13559,
+      "normalized_sha256": "4f55a08abe34704dd464e19eaac7138ad49f32e580f4a6076cf12a9f86af03d4"
     },
     "docs/.vitepress/theme/index.ts": {
       "role": "index",
@@ -1595,9 +1607,9 @@
     },
     "docs/index.md": {
       "role": "index",
-      "sha256": "eae4a2224c6d789c5a629deab353f0bffa86a34cb7970a00f1699ed8d19b7a7e",
-      "size": 406,
-      "normalized_sha256": "eae4a2224c6d789c5a629deab353f0bffa86a34cb7970a00f1699ed8d19b7a7e"
+      "sha256": "60e75a67af8c7f4380030bf8dd33c4d8ea9e3f39e9aec2254afaeb63a4e03f43",
+      "size": 463,
+      "normalized_sha256": "60e75a67af8c7f4380030bf8dd33c4d8ea9e3f39e9aec2254afaeb63a4e03f43"
     },
     "docs/license.md": {
       "role": "index",

@@ -4,6 +4,7 @@ import { useData, withBase } from 'vitepress'
 import SignalStage from './SignalStage.vue'
 import ProtocolFlow from './ProtocolFlow.vue'
 import RuleTuner from './RuleTuner.vue'
+import ControlFlow from './ControlFlow.vue'
 import DeliveryDemo from './DeliveryDemo.vue'
 import Icon from './SiteIcon.vue'
 
@@ -12,9 +13,12 @@ const repo = 'https://github.com/CoreC-Dev/CoreC'
 const sections = [
   { id: 'overview', name: '概览' },
   { id: 'dashboard', name: '控制台' },
-  { id: 'engine', name: '协议接入' },
+  { id: 'engine', name: '协议' },
   { id: 'chain', name: '链式核心' },
   { id: 'rules', name: '规则引擎' },
+  { id: 'control', name: '双向控制' },
+  { id: 'resilience', name: '可靠性' },
+  { id: 'deploy', name: '部署' },
   { id: 'resources', name: '文档' },
 ]
 const resources = [
@@ -27,6 +31,7 @@ const resources = [
 ]
 const docs = (route: string) => withBase(`/${route}.html`)
 
+const ready = ref(false)
 const expanded = ref(false)
 const menuButton = ref<HTMLButtonElement>()
 const active = ref('overview')
@@ -53,13 +58,17 @@ function syncSection() {
 
 onMounted(() => {
   landmarks = sections.map(({ id }) => document.getElementById(id)!)
-  // VitePress measures the static layout before SignalStage enables sticky scrolling.
-  const target = landmarks.find(node => `#${node.id}` === location.hash)
-  if (target && history.state?.scrollPosition == null) {
-    nextTick(() => requestAnimationFrame(() => {
-      if (target.isConnected) target.scrollIntoView({ behavior: 'instant' })
-    }))
-  }
+  // Keep the router's initial scroll instant until the enhanced stage has its final height.
+  const hash = location.hash
+  const target = landmarks.find(node => `#${node.id}` === hash)
+  nextTick(() => requestAnimationFrame(() => {
+    if (!header.value) return
+    if (target && location.hash === hash && history.state?.scrollPosition == null) {
+      target.scrollIntoView({ behavior: 'instant' })
+    }
+    syncSection()
+    ready.value = true
+  }))
   syncSection()
   window.addEventListener('scroll', syncSection, { passive: true })
   window.addEventListener('resize', syncSection)
@@ -75,7 +84,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="corec-site">
+  <div class="corec-site" :class="{ ready }">
     <a class="site-skip" href="#overview" target="_self">跳到主要内容</a>
     <header ref="header" class="masthead" :class="{ solid: !atTop || expanded }" @keydown.esc="dismissMenu">
       <div class="site-width masthead-bar">
@@ -89,7 +98,7 @@ onUnmounted(() => {
           <a v-for="item in sections" :key="item.id" :aria-current="active === item.id ? 'location' : undefined" :href="`#${item.id}`" target="_self" @click="expanded = false">{{ item.name }}</a>
         </nav>
         <div class="utilities">
-          <button type="button" class="site-icon appearance" aria-label="切换明暗主题" title="切换明暗主题" @click="isDark = !isDark">
+          <button type="button" class="site-icon appearance" aria-label="切换明暗主题" :aria-pressed="isDark" title="切换明暗主题" @click="isDark = !isDark">
             <Icon class="sun" name="sun"/><Icon class="moon" name="moon"/>
           </button>
           <a class="site-icon github" :href="repo" target="_blank" rel="noopener" aria-label="CoreC GitHub 仓库" title="GitHub">
@@ -103,16 +112,39 @@ onUnmounted(() => {
     </header>
 
     <main>
-      <SignalStage v-slot="{ sample, channel, cursor }">
-        <ProtocolFlow :sample="sample" :index="channel.index"/>
-        <RuleTuner :channel="channel" :cursor="cursor" :time="sample.time"/>
-        <DeliveryDemo v-bind="sample"/>
+      <SignalStage v-slot="{ trace }">
+        <ProtocolFlow :trace="trace"/>
       </SignalStage>
+      <RuleTuner/>
+      <ControlFlow/>
+      <DeliveryDemo/>
+
+      <section id="deploy" tabindex="-1" class="site-width site-section deployment" aria-labelledby="deploy-title">
+        <h2 class="site-title" id="deploy-title">独立运行，<br>也能嵌入你的应用。</h2>
+        <div class="modes">
+          <div>
+            <h3>独立服务</h3>
+            <p class="site-body">把可执行文件放在边缘网关上。设备、点位、传输和规则，写在同一份 YAML 里。</p>
+            <code>./corec -c config.yaml</code>
+            <a class="text-link" :href="docs('guide/installation')">安装与部署 <Icon name="arrow"/></a>
+          </div>
+          <div>
+            <h3>嵌入 Go 应用</h3>
+            <p class="site-body">把采集和控制嵌入现有的 MES、SCADA 或网关软件。由宿主程序管理引擎的启停，沿用自己的界面。</p>
+            <code>eng := engine.New()</code>
+            <a class="text-link" :href="`${repo}/blob/main/core/engine.go`" target="_blank" rel="noopener">查看 Go 接口 <Icon name="external"/></a>
+          </div>
+        </div>
+        <nav class="integrations" aria-label="系统集成">
+          <a :href="docs('api/overview')">REST API</a><a :href="docs('api/websocket')">WebSocket</a>
+          <a :href="docs('guide/mcp')">MCP</a><a href="https://dash.liusy.eu.org/" target="_blank" rel="noopener">Dashboard <Icon name="external"/></a>
+        </nav>
+      </section>
 
       <section id="resources" tabindex="-1" aria-labelledby="docs-title">
         <div class="site-width site-section resources">
           <div>
-            <h2 class="site-title" id="docs-title">文档</h2>
+            <h2 class="site-title" id="docs-title"><span>开始使用</span> CoreC</h2>
             <p class="site-body">手边没有 PLC？用仓库里的模拟器，在本机读到第一条数据。</p>
             <a class="text-link" :href="docs('guide/quickstart')">跟着示例做一次 <Icon name="arrow"/></a>
           </div>
@@ -128,6 +160,7 @@ onUnmounted(() => {
     <footer class="site-footer">
       <div class="site-width">
         <div class="end-links">
+          <span>Connect · Collect · Control</span>
           <a :href="repo" target="_blank" rel="noopener">GitHub <Icon name="external"/></a>
           <a :href="`${repo}-Dashboard`" target="_blank" rel="noopener">Dashboard 源码 <Icon name="external"/></a>
           <a :href="docs('license')">MIT 许可证</a>

@@ -1,224 +1,227 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { withBase } from 'vitepress'
 import Icon from './SiteIcon.vue'
+import ChainMap from './ChainMap.vue'
 
-const props = defineProps<{
-  sample: { tag: string; time: string; value: number; unit: string }
-  index: number
-}>()
-const protocols = [
-  { name: 'Modbus', source: 'Modbus TCP · 保持寄存器', addresses: ['40001', '40002', '40003'], scale: .1 },
-  { name: 'Siemens S7', source: '数据块', addresses: ['DB1.DBW0', 'DB1.DBW2', 'DB1.DBW4'], scale: .1 },
-  { name: 'OPC UA', source: 'NodeId', addresses: ['ns=2;s=Line.Temperature', 'ns=2;s=Line.Pressure', 'ns=2;s=Line.Speed'], scale: 1 },
+defineProps<{ trace: string }>()
+
+type Port = { label: string; hint: string; text: string; code: string; link: string }
+const groups: { title: string; entries: Port[] }[] = [
+  { title: '南向 · 工业设备', entries: [
+    { label: 'Modbus', link: '/config/drivers.html#modbus-tcp-modbus-tcp', hint: 'TCP · RTU · UDP · TLS', text: '用以太网连接 PLC 和变频器，或通过串口读取 RS-485 仪表。加密链路可使用 Modbus TCP over TLS。', code: 'type: modbus-tcp\nsettings: { host: 192.168.1.10, port: 502 }' },
+    { label: 'Modbus RTU', link: '/config/drivers.html#modbus-rtu-over-tcp-modbus-rtuovertcp', hint: 'RTU over TCP · RTU over UDP', text: '现场仪表保留原来的 RTU 帧。通过串口网关接入以太网，按网关的封装方式选择 TCP 或 UDP。', code: 'type: modbus-rtuovertcp\nsettings: { host: 192.168.1.11, port: 502 }' },
+    { label: 'Siemens S7', link: '/config/drivers.html#siemens-s7-s7', hint: '西门子 PLC', text: '按数据块、存储区或输入输出区地址接入 S7 控制器。这个点位从 DB1 的第一个字读取无符号整数。', code: 'type: s7\nsettings: { host: 192.168.1.12 }\ntags:\n  - name: count\n    address: DB1.DBW0\n    type: uint16' },
+    { label: 'OPC UA', link: '/config/drivers.html#opc-ua-opcua', hint: 'OPC UA 服务器', text: '作为客户端连接设备或 SCADA 的 OPC UA 服务。用 NodeId 定位节点，按点位配置周期读取。', code: 'type: opcua\nsettings:\n  endpoint: opc.tcp://192.168.1.50:4840' },
+  ] },
+  { title: '北向 · 业务系统', entries: [
+    { label: 'MQTT', link: '/config/transports.html#mqtt-mqtt', hint: '主题发布与订阅', text: '向物联网平台发布采集结果，也能订阅上游节点的主题，接收多个车间的数据。', code: 'type: mqtt\nsettings:\n  broker: tcp://broker:1883\n  data-topic: "edge/#"\n  parser: { type: default }' },
+    { label: 'HTTP', link: '/config/transports.html#http-http', hint: 'HTTP Push · Webhook 接收', text: '把生产数据推送到 MES 的 HTTP 接口。启用入站 Webhook 并配置认证密钥后，还能接收其他系统的推送。', code: 'type: http\nsettings:\n  url: https://mes.example.com/telemetry' },
+    { label: '告警通知', link: '/config/transports.html#notify-传输-告警通知', hint: 'Slack · Teams · Email · Webhook', text: '把通知通道设为告警规则的目标，异常时通知值班人员。可以配置通知模板和冷却时间。', code: 'type: notify\nsettings:\n  channel: slack\n  webhook-url: ${SLACK_WEBHOOK_URL}\n  cooldown: 5m' },
+    { label: '控制面', link: '/api/overview.html#端点索引', hint: 'REST API · WebSocket', text: '业务应用通过 REST 接口管理配置、查询和读写点位，通过 WebSocket 订阅实时数据。控制面需要单独启用并配置认证。', code: 'global:\n  api:\n    listen: 127.0.0.1:6060\n    secret: ${COREC_API_SECRET}' },
+  ] },
 ]
-const selected = ref(0)
-const protocol = computed(() => protocols[selected.value])
-const raw = computed(() => protocol.value.scale === 1 ? props.sample.value : Math.round(props.sample.value * 10))
-const stations = ['车间采集', '厂区网关', '区域中心']
-const station = ref(1)
-const route = computed(() => [
-  `从 ${protocol.value.name} 读取 ${props.sample.tag}，换算后发布到 MQTT 主题 edgeA/PLC-01/${props.sample.tag}。`,
-  '订阅 MQTT 主题 edgeA/#，汇集车间读数，按规则用 HTTP 发往区域中心。',
-  '在 /ingest 接收 HTTP 推送，解析后重新匹配规则，再通过 MQTT 发往云端。',
-][station.value])
+const detail = ref(groups[0].entries[0])
+const dialog = ref<HTMLDialogElement>()
+const highlight = ref(-1)
+async function inspect(event: MouseEvent, port: Port) {
+  if (!dialog.value?.showModal || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+  event.preventDefault()
+  detail.value = port
+  await nextTick()
+  dialog.value?.showModal()
+}
 
-// Three interleaved sets of contours separate into one orbit per CoreC instance.
-const inks = ['#8061fa', '#129ceb', '#00bf98']
-const contours = Array.from({ length: 16 }, (_, i) => i / 15)
+const inks = ['#8657ec', '#557af6', '#2496ef', '#009fc4', '#0ab4cc', '#00b39d', '#00b486', '#69ba6e']
+// Each bundle converges on the same core; only the two ends depend on the row.
+const routes = inks.map((ink, i) => {
+  const x = i < 4 ? 0 : 1000
+  const y = i % 4 * 100 + 50
+  const strand = (t: number) => `M${x} ${y} C${x * .72 + 140} ${y + t * 17} ${x * .29 + 355} ${200 - t * 33} 500 200`
+  return { ink, lines: Array.from({ length: 11 }, (_, j) => strand(j - 5)), axis: strand(0) }
+})
+const story = ref<HTMLElement>()
+const intake = ref<HTMLElement>()
+const hub = ref<HTMLElement>()
+const relay = ref<InstanceType<typeof ChainMap>>()
+const runway = ref<HTMLElement>()
+let resize: ResizeObserver | undefined
+onMounted(() => {
+  if (!window.ResizeObserver || !CSS.supports('animation-range: exit-crossing 1px')) return
+  const from = hub.value, to = relay.value?.center, root = story.value, first = intake.value, rail = runway.value
+  if (!from || !to || !root || !first || !rail) return
+  // The diagram centers and the section starts have different spacing after text reflows.
+  resize = new ResizeObserver(() => {
+    const base = first.getBoundingClientRect()
+    const start = from.getBoundingClientRect(), end = to.getBoundingClientRect()
+    const y = start.top + start.height / 2
+    rail.style.top = `${y - base.top}px`
+    rail.style.setProperty('--travel', `${end.top + end.height / 2 - y}px`)
+    rail.style.setProperty('--distance', `${base.height}px`)
+    root.classList.add('measured')
+  })
+  for (const el of [root, first, from, to, ...root.querySelectorAll('header')]) resize.observe(el)
+})
+onUnmounted(() => resize?.disconnect())
 </script>
 
 <template>
-  <div class="flow site-width">
-    <section id="engine" class="intake" tabindex="-1" aria-labelledby="protocol-title" aria-describedby="protocol-reading">
-      <h2 class="site-title" id="protocol-title">不同的协议，<br>同一个读数。</h2>
-      <p class="site-body">换个协议读 PLC-01。地址和原始值可以不同，按点位配置换算后，仍是控制台上的那个数。</p>
-      <div class="switches" role="group" aria-label="模拟采集协议" :style="{ '--index': selected }">
-        <button v-for="(item, i) in protocols" :key="item.name" type="button" :aria-pressed="i === selected" @click="selected = i">{{ item.name }}</button>
-      </div>
-      <div class="details" role="status" aria-atomic="true">
-        <p>{{ protocol.source }} <code>{{ protocol.addresses[index] }}</code></p>
-        <p>原始值 <b>{{ raw }}</b> × {{ protocol.scale }} = <b>{{ sample.value }} {{ sample.unit }}</b></p>
-      </div>
-      <a class="text-link" :href="withBase('/config/drivers.html')">查看驱动与地址格式 <Icon name="arrow"/></a>
-    </section>
-
-    <section id="chain" tabindex="-1" aria-labelledby="chain-title" aria-describedby="relay-reading">
-      <h2 class="site-title" id="chain-title">从车间到区域，<br>让 CoreC 接力。</h2>
-      <p class="site-body">三个 CoreC 实例串成一条链。下游可以直接接收上游的数据，不必再连一次 PLC。</p>
-      <div class="switches" role="group" aria-label="查看链式核心节点" :style="{ '--index': station }">
-        <button v-for="(name, i) in stations" :key="name" type="button" :aria-pressed="i === station" @click="station = i">{{ name }}</button>
-      </div>
-      <p class="details" role="status" aria-atomic="true">{{ route }}</p>
-      <a class="text-link" :href="withBase('/guide/chained-core.html')">查看链式核心配置 <Icon name="arrow"/></a>
-    </section>
-
-    <div class="art">
-      <div class="reading">
-        <div class="orbit" v-for="(ink, i) in inks" :key="ink" :style="{ '--side': i - 1 }" aria-hidden="true">
-          <svg viewBox="-250 -250 500 500" fill="none" :stroke="ink" :style="{ rotate: `${i * 60 + selected * 47}deg` }">
-            <ellipse v-for="t in contours" :key="t" :rx="216 - t * 33" :ry="143 + t * 44"
-              :style="{ rotate: `${t * (selected === 1 ? -122 : 79) + i * selected * 21}deg` }"
-              :stroke-width=".85 + t * .75" :opacity=".42 + t * .38"/>
+  <div ref="story" class="network-story site-width">
+    <section id="engine" ref="intake" tabindex="-1" aria-labelledby="protocol-title">
+      <header>
+        <p class="site-kicker">协议接入</p>
+        <h2 class="site-title" id="protocol-title">连接现场设备，<span>也接入你的系统。</span></h2>
+      </header>
+      <div class="atlas" :class="{ inspecting: highlight !== -1 }">
+        <div v-for="(group, side) in groups" :key="group.title" class="ports" :class="side ? 'north' : 'south'">
+          <h3>{{ group.title }}</h3>
+          <a v-for="(item, i) in group.entries" :key="item.label" :href="withBase(item.link)" target="_self" aria-haspopup="dialog"
+            @click="inspect($event, item)" @mouseenter="highlight = side * 4 + i" @mouseleave="highlight = -1"
+            @focus="highlight = side * 4 + i" @blur="highlight = -1">
+            <strong>{{ item.label }} <Icon name="external"/></strong><span>{{ item.hint }}</span>
+          </a>
+        </div>
+        <div ref="hub" class="hub" aria-hidden="true">
+          <svg viewBox="0 0 1000 400" preserveAspectRatio="none" class="loom" fill="none">
+            <path class="chart-echo track" :d="trace" stroke-width="2"/>
+            <g class="wires">
+              <g v-for="(route, j) in routes" :key="route.ink" :style="{ color: route.ink }" :class="{ selected: highlight === j }">
+                <path v-for="line in route.lines" :key="line" :d="line" class="track fiber"/>
+                <path :d="route.axis" class="track axis"/>
+                <path v-if="highlight === j" :d="route.axis" class="spark track" pathLength="100"/>
+              </g>
+            </g>
           </svg>
-        </div>
-        <div class="dial" id="protocol-reading">
-          <span>PLC-01 / {{ sample.tag }}</span>
-          <strong>{{ sample.value }} <small>{{ sample.unit }}</small></strong>
-          <span>模拟采集 · {{ sample.time }}</span>
+          <div class="corona">
+            <svg viewBox="-160 -160 320 320" fill="none">
+              <ellipse v-for="n in 36" :key="n" :rx="129 + 15 * Math.sin(n / 3)" :ry="89 + n * .7" :transform="`rotate(${n * 5})`" :stroke="inks[Math.floor((n - 1) / 4.5)]"/>
+            </svg>
+          </div>
+          <img class="core-home" width="100" height="100" :src="withBase('/favicon.svg')" alt=""/>
         </div>
       </div>
-      <div class="nodes">
-        <div class="network">
-          <template v-for="(name, i) in stations" :key="name">
-            <div class="node" :class="{ current: i === station }" :style="{ '--ink-node': inks[i] }">
-              <img :src="withBase('/favicon.svg')" alt="CoreC" width="80" height="80"/>
-              <span>{{ name }}</span>
-            </div>
-            <div v-if="i < 2" class="hop">
-              <span>{{ i === 0 ? 'MQTT' : 'HTTP' }}</span>
-              <svg viewBox="0 0 100 60" preserveAspectRatio="none" aria-hidden="true">
-                <path v-for="t in contours" :key="t" :d="`M0 30 C26 ${88*t-14} 72 ${74-88*t} 100 30`"/>
-                <path class="pulse" :key="station" pathLength="100" d="M0 30H100"/>
-              </svg>
-              <Icon name="arrow"/>
-            </div>
-          </template>
-        </div>
-        <p id="relay-reading">模拟 · {{ sample.time }} <b>{{ sample.tag }} · {{ sample.value }} {{ sample.unit }}</b></p>
+      <div class="guides">
+        <a class="section-link text-link" :href="withBase('/config/drivers.html')">南向驱动配置 <Icon name="arrow"/></a>
+        <a class="section-link text-link" :href="withBase('/config/transports.html')">北向传输配置 <Icon name="arrow"/></a>
       </div>
+    </section>
+    <ChainMap ref="relay"/>
+    <div class="runway" ref="runway" aria-hidden="true">
+      <svg viewBox="-60 0 120 600" preserveAspectRatio="none" fill="none">
+        <path v-for="n in 11" :key="n" class="track" :style="{ color: inks[n % inks.length] }" :d="`M0 0 C${(n - 6) * 27} 230 ${(6 - n) * 27} 370 0 600`"/>
+      </svg>
+      <img :src="withBase('/favicon.svg')" width="100" height="100" alt=""/>
     </div>
+    <dialog ref="dialog" aria-labelledby="port-name" aria-describedby="port-description" closedby="any">
+      <form method="dialog"><button type="submit" class="site-icon" aria-label="关闭详情" autofocus><Icon name="close"/></button></form>
+      <h2 id="port-name">{{ detail.label }}</h2>
+      <p id="port-description" class="site-body">{{ detail.text }}</p>
+      <p class="example-label">配置片段</p>
+      <pre><code>{{ detail.code }}</code></pre>
+      <a class="section-link text-link" :href="withBase(detail.link)">查看完整参考 <Icon name="arrow"/></a>
+    </dialog>
   </div>
 </template>
 
 <style scoped>
-.flow {
-  display: grid; grid-template-columns: 39% 56%; justify-content: space-between;
-  grid-template-areas: 'intro ring' 'chain nodes'; border-top: 1px solid var(--line);
+.network-story { position: relative; --brand-size: clamp(5rem, 8vw, 8.25rem); }
+#engine { padding-block: clamp(4.25rem, 10svh, 8rem) clamp(2rem, 5vw, 6rem); }
+header { text-align: center; }
+.atlas, .guides { display: grid; grid-template-columns: 25% 50% 25%; }
+.atlas { margin-top: clamp(5rem, 10svh, 7.5rem); }
+.ports { display: grid; position: relative; grid-template-rows: repeat(4, 1fr); }
+.ports h3 { position: absolute; bottom: calc(100% + .5em); color: var(--muted); font-size: .91rem; font-weight: 490; }
+.north, .guides a:last-child { grid-column: 3; padding-left: 12%; }
+.ports a { min-height: clamp(5.1rem, 10.1svh, 6.8rem); display: flex; flex-direction: column; justify-content: center; align-items: start; }
+.north h3 { left: 12%; }
+.ports a strong { display: inline-flex; align-items: center; gap: .46em; font-size: clamp(1.22rem, 1.85vw, 1.85rem); letter-spacing: -.03em; font-weight: 570; }
+.ports a span { color: var(--body); font-size: clamp(.8rem, 1vw, 1rem); text-wrap: balance; }
+.ports a svg { width: .68em; height: .68em; color: var(--muted); translate: 0; transition: translate .4s var(--ease); }
+.ports a:is(:hover,:focus-visible), .ports a:is(:hover,:focus-visible) svg { color: var(--accent); }
+.ports a:is(:hover,:focus-visible) svg { translate: .12em -.12em; }
+.guides { margin-top: 1rem; justify-items: start; }
+.guides a:last-child { padding: 0; margin-left: 12%; }
+.hub { grid-area: 1 / 2; position: relative; display: grid; place-items: center; pointer-events: none; }
+.loom { width: 100%; height: 100%; overflow: visible; position: absolute; }
+.chart-echo { color: var(--bright); opacity: 0; }
+.wires { transform-origin: center; }
+.wires g { transition: opacity .45s var(--ease); }
+.inspecting .wires g:not(.selected) { opacity: .15; }
+.fiber { opacity: .36; stroke-width: .8; }
+.axis { stroke-width: 1.2; }
+.selected .axis { stroke-width: 2; }
+.corona, .core-home { position: absolute; }
+.corona { width: 50%; aspect-ratio: 1; border-radius: 50%; background: radial-gradient(closest-side, var(--paper) 44%, transparent 94%); }
+.corona svg { opacity: .58; width: 100%; transition: rotate 1.1s var(--ease); rotate: 0deg; }
+.inspecting .corona svg { rotate: 38deg; }
+.core-home, .runway img { width: var(--brand-size); height: auto; }
+.runway { display: none; }
+@media (prefers-reduced-motion: no-preference) and (min-width: 981px) and (min-height: 680px) {
+  @supports (animation-timeline: view()) and (animation-range: exit-crossing 1px) {
+    .measured { view-timeline: --handoff; view-timeline-inset: var(--bar) 0; }
+    .measured .runway {
+      display: block; position: absolute; left: 50%; width: var(--brand-size); height: var(--travel); translate: -50% 0; pointer-events: none;
+    }
+    .runway svg, .runway img {
+      position: absolute; width: 100%;
+      animation: pass-core cubic-bezier(.34,.06,.66,.94) both;
+      animation-timeline: --handoff;
+      animation-range: exit-crossing 0px exit-crossing var(--distance);
+    }
+    .runway img { translate: 0 -50%; }
+    .runway svg { height: 100%; animation-name: join; }
+    @keyframes join { 0%, 100% { opacity: 0; } 40%, 60% { opacity: .32; } }
+    @keyframes pass-core { from { transform: translateY(0); } to { transform: translateY(var(--travel)); } }
+    .measured .core-home, .measured :deep(.chain-hub img) { visibility: hidden; }
+  }
 }
-.intake { grid-area: intro; }
-#chain { grid-area: chain; }
-section { display: flex; flex-direction: column; align-items: start; justify-content: center; padding-block: clamp(5rem, 9vw, 10rem); }
-section > * { max-width: 100%; }
-.switches {
-  margin-block: 1.8rem 1.25rem; width: min(100%, 25rem); position: relative; display: grid;
-  grid-template-columns: repeat(3, 1fr); background: var(--panel); box-shadow: 0 0 0 1px var(--line); border-radius: 2rem; padding: 4px;
-}
-.switches::before {
-  position: absolute; content: ''; inset: 4px auto 4px 4px; width: calc((100% - 8px) / 3); background: var(--ink);
-  border-radius: 2rem; translate: calc(100% * var(--index)) 0; transition: translate .46s var(--ease);
-}
-.switches button { z-index: 1; min-height: 2.7rem; border-radius: 2rem; font-size: clamp(.82rem, 1.1vw, .97rem); font-weight: 540; transition: color .28s; }
-.switches button:hover { color: var(--accent); }
-.switches button[aria-pressed=true] { color: var(--paper); }
-.switches button:focus-visible { outline-color: var(--accent); }
-#chain .details { min-height: 5.7em; }
-.details { line-height: 1.9; font-size: .96rem; color: var(--body); min-height: 3.8em; overflow-wrap: anywhere; }
-.details b, .details code, .nodes b { color: var(--ink); font-weight: 560; }
-.details code { font-size: .94em; margin-left: .35em; }
-.text-link { margin-top: 1rem; color: var(--accent); }
-.art { display: contents; }
-.reading, .nodes { display: grid; place-items: center; align-self: center; width: 100%; aspect-ratio: 1.32; position: relative; font-variant-numeric: tabular-nums; }
-.reading { grid-area: ring; }
-.orbit, .dial { grid-area: 1 / 1; }
-.orbit { position: absolute; width: 100%; pointer-events: none; }
-.orbit svg { display: block; width: 78%; margin: auto; transition: rotate 1.2s var(--ease); }
-.orbit ellipse { transition: rotate 1s var(--ease); }
-.orbit::before {
-  content: ''; position: absolute; inset: -16% 0; border-radius: 50%; opacity: .65;
-  background: radial-gradient(closest-side, transparent 35%, #77e5ff13 53%, #6a98ff0d 62%, transparent 93%);
-}
-.dial { text-align: center; color: var(--muted); font-size: clamp(.8rem, 1.05vw, 1rem); }
-.dial strong { display: block; margin: .18em 0; color: var(--ink); font-size: clamp(2.5rem, 4.1vw, 4.2rem); letter-spacing: -.055em; line-height: 1.2; font-weight: 565; }
-.dial small { font-size: .42em; letter-spacing: -.018em; font-weight: 500; }
-.nodes { grid-area: nodes; color: var(--body); }
-.network { display: grid; grid-template-columns: repeat(5, 1fr); width: 100%; align-items: center; }
-.node { width: 100%; aspect-ratio: 1; position: relative; display: grid; place-items: center; }
-.node::before { content: ''; position: absolute; inset: 0; border-radius: 50%; border: 1px solid var(--ink-node); box-shadow: inset 0 0 2rem color-mix(in srgb, var(--ink-node) 17%, transparent); opacity: .45; transition: opacity .5s; }
-.node img { width: 48%; transition: scale .45s var(--ease); }
-.current img { scale: 1.23; }
-.current::before { opacity: 1; }
-.node span, .hop span { position: absolute; white-space: nowrap; font-size: clamp(.84rem, 1.12vw, 1.125rem); font-weight: 520; }
-.node span { top: 112%; }
-.current span { font-weight: 680; color: var(--accent); }
-.hop { position: relative; display: grid; place-items: center; color: #5981ec; }
-.hop:nth-child(4) { color: var(--bright); }
-.hop span { bottom: 92%; color: var(--muted); font-size: clamp(.75rem, .98vw, .94rem); }
-.hop svg:first-of-type { width: 100%; fill: none; stroke: currentColor; stroke-width: 1; stroke-opacity: .4; }
-.hop svg:last-child { position: absolute; width: 1.15rem; right: 0; }
-.nodes p { position: absolute; top: 84%; display: flex; gap: 1em; font-size: .925rem; color: var(--muted); }
-.pulse { stroke-width: 2; stroke-opacity: .8; }
 @media (prefers-reduced-motion: no-preference) {
-  .pulse { animation: send .85s var(--ease) both; stroke-dasharray: 16 100; }
-  .hop:nth-child(4) .pulse { animation-delay: .36s; }
-}
-@keyframes send { from { stroke-dashoffset: 16; } to { stroke-dashoffset: -100; } }
-
-/* One pinned drawing spans both chapters. Without a view timeline each gets its own illustration. */
-@supports (animation-timeline: view()) and (animation-range: contain 10%) {
-  @media (prefers-reduced-motion: no-preference) {
-    .reading { view-timeline: --ring; view-timeline-inset: 4.25rem 0; }
-    .orbit svg { animation: wind var(--ease) both; animation-timeline: --ring; animation-range: entry 0% entry 86%; }
-    .nodes { view-timeline: --nodes; }
-    .network { animation: link var(--ease) both; animation-timeline: --nodes; animation-range: entry 10% entry 85%; }
-  }
-  @media (prefers-reduced-motion: no-preference) and (min-width: 741px) and (min-height: 660px) {
-    .flow { --screen: calc(100svh - 4.25rem); view-timeline: --flow; view-timeline-inset: 4.25rem 0; }
-    section { min-height: var(--screen); padding-block: 4rem; }
-    .art { grid-area: 1 / 2 / 3 / 3; display: grid; align-self: start; position: sticky; top: 4.25rem; height: var(--screen); align-items: center; }
-    .reading, .nodes { grid-area: 1 / 1; width: min(100%, var(--screen) * 1.24); justify-self: center; }
-    .orbit, .dial, .nodes {
-      animation: split var(--ease) both; animation-timeline: --flow; animation-range: contain 20% contain 82%;
-    }
-    .dial { animation-name: shrink; animation-range: contain 12% contain 42%; }
-    .nodes { animation-name: connect; animation-range: contain 45% contain 81%; }
-    .orbit svg { animation-timeline: --flow; animation-range: entry 6% entry 88%; }
-    .network { animation: none; }
-    .node::before { border: 0; }
-    .hop::before {
-      content: ''; position: absolute; left: 0; width: 100%; height: 5px; border-radius: 100%;
-      background: linear-gradient(90deg, transparent 38%, currentColor 50%, transparent 62%);
-      animation: relay linear both; animation-timeline: --flow; animation-range: contain 52% contain 76%;
-    }
-    .hop:nth-child(4)::before { animation-range: contain 71% contain 95%; }
-  }
-  @media (prefers-reduced-motion: no-preference) and (max-width: 740px) {
-    .orbit, .dial { animation: split var(--ease) both; animation-timeline: --ring; animation-range: exit -30% exit 40%; }
-    .dial { animation-name: shrink; animation-range: exit -30% exit 0%; }
+  @supports (animation-timeline: view()) and (animation-range: entry) {
+    .atlas { view-timeline: --intake; }
+    .wires, .corona, .ports, .chart-echo { animation: gather linear both; animation-timeline: --intake; animation-range: entry 10% entry 85%; }
+    .chart-echo { animation-name: release; }
+    .ports { animation-name: ports; }
+    .corona { animation-name: bloom; }
+    @keyframes release { from { opacity: 0; } 23% { opacity: 1; } 55%, to { opacity: 0; scale: 1 .05; } }
+    @keyframes gather { 0%, 21% { scale: .86 .02; opacity: 0; } 46% { opacity: 1; } }
+    @keyframes ports { from { opacity: .28; translate: 0 1.2rem; } }
+    @keyframes bloom { from { opacity: 0; scale: .4; rotate: -54deg; } }
   }
 }
-@keyframes wind { from { transform: perspective(900px) rotateX(68deg) rotateZ(-115deg) scale(.64); opacity: .05; } }
-@keyframes link { from { opacity: .25; transform: scaleX(.65); } }
-@keyframes relay { from { translate: -50% 0; opacity: 0; } 25%, 75% { opacity: 1; } to { translate: 50% 0; opacity: 0; } }
-@keyframes split { to { transform: translateX(calc(40% * var(--side))) scale(var(--shrink, .3)) rotate(120deg); opacity: .84; } }
-@keyframes shrink { to { scale: .6; opacity: 0; } }
-@keyframes connect { from { opacity: 0; scale: .79; } }
-@media (max-width: 900px) {
-  .flow { grid-template-columns: 46% 51%; }
-  .orbit { --shrink: .25; }
-  .orbit svg { width: 96%; }
-  .dial { font-size: .72rem; }
-  .dial strong { font-size: 2rem; }
-  .nodes p { font-size: .8rem; }
-  .details { font-size: .895rem; }
+dialog { color: var(--ink); margin: auto; padding: clamp(1.4rem,4vw,2.75rem); border-radius: 1.4rem; border: 1px solid var(--line); background: var(--paper); width: min(90%, 32rem); max-height: 86dvh; box-shadow: 0 1rem 7rem #0002; }
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop { background: #07122570; backdrop-filter: blur(7px); overflow: hidden; overscroll-behavior: contain; }
+dialog form { position: sticky; top: 0; height: 0; z-index: 1; }
+dialog button { position: absolute; top: -.5rem; right: -.5rem; background: var(--paper); }
+dialog h2 { padding-right: 2rem; font-size: 1.7rem; line-height: 1.4; font-weight: 590; }
+dialog .site-body { font-size: 1rem; margin-top: 1rem; }
+.example-label { margin-top: 1.5rem; font-size: .85rem; color: var(--muted); }
+pre { font-size: .84rem; line-height: 1.8; margin-block: .5rem .8rem; padding: .9rem; border: 1px solid var(--line); border-radius: .75rem; background: var(--panel); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open] { animation: open-detail .32s var(--ease); }
+  @keyframes open-detail { from { opacity: 0; transform: translateY(.65rem) scale(.98); } }
+}
+@media (max-width: 980px) {
+  .atlas, .guides { grid-template-columns: 29% 40% 31%; }
+  .north { padding-left: 8%; }
+  .north h3 { left: 8%; }
+  .guides a:last-child { margin-left: 8%; }
+  .corona { width: 65%; }
 }
 @media (max-width: 740px) {
-  .flow { grid-template-columns: 100%; grid-template-areas: 'intro' 'ring' 'chain' 'nodes'; }
-  section { padding: 4rem 0 1rem; }
-  .details { min-height: 3.8em; }
-  .switches { margin-block: 1.4rem 1rem; }
-  .text-link { margin-top: .4rem; }
-  .nodes, .reading { max-width: 28rem; justify-self: center; }
-  .reading { aspect-ratio: 1.06; }
-  .dial strong { font-size: clamp(1.8rem, 8.5vw, 2.5rem); }
-  .nodes { margin-bottom: 3.5rem; }
-  .node span { font-size: .8rem; }
-  .hop span { font-size: .68rem; }
-}
-@media (max-width: 355px) {
-  .switches button { font-size: .74rem; }
-  .dial { font-size: .645rem; }
-  .nodes p { font-size: .74rem; gap: .6em; }
-  .details { font-size: .81rem; }
+  #engine { padding-block: 4rem 0; }
+  .site-title span { display: block; }
+  .atlas { display: flex; flex-direction: column; margin-top: 2.1rem; align-items: stretch; }
+  .ports { grid-template-columns: 1fr 1fr; grid-template-rows: auto; gap: .6rem 1rem; padding: 0; }
+  .ports h3 { position: static; grid-column: 1 / -1; font-size: .83rem; padding-bottom: .55rem; border-bottom: 1px solid var(--line); }
+  .ports a { min-height: 3.5rem; justify-content: start; }
+  .ports a strong { font-size: clamp(1rem, 4.55vw, 1.22rem); gap: .25em; }
+  .ports a span { font-size: clamp(.74rem, 3.12vw, .88rem); }
+  .north { order: 2; }
+  .hub { height: clamp(9.5rem, 45vw, 13rem); margin-block: .75rem; }
+  .corona { width: min(50%, 13rem); }
+  .guides { display: flex; gap: .5rem; justify-content: space-between; margin-top: 1.25rem; }
+  .guides a:last-child { margin-left: 0; }
+  .guides a { font-size: .86rem; gap: .4rem; }
 }
 </style>

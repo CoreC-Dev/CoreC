@@ -9,7 +9,7 @@ const channels = [
   { label: '温度', name: 'temperature', unit: '°C', min: 20, max: 30, values: [21.6,22.4,22.1,23.4,23.5,25.8,25.5,24.2,24.5,23.4,23.8,24.3,26.4,26.1,27.8,27.2,26.3,26.6,24.8,25.1,23.2,23.7,24.1,26.4,25.8,27,28.2,26.7,26.9,25.6,24.8] },
   { label: '压力', name: 'pressure', unit: 'kPa', min: 130, max: 150, values: [145,143,144,140,139,137,138,135,136,138,137,140,143,142,144,145,142,141,140,137,138,134,136,139,141,139,141,144,145,141,142] },
   { label: '转速', name: 'speed', unit: 'rpm', min: 800, max: 1600, values: [940,950,1000,1080,1080,1200,1220,1200,1200,1300,1280,1100,980,980,980,1000,1180,1180,1250,1250,1400,1480,1480,1480,1500,1520,1500,1480,1500,1500,1500] },
-].map((item, index) => ({ ...item, index, points: samples(item.values, item.min, item.max) }))
+].map(item => ({ ...item, points: samples(item.values, item.min, item.max) }))
 const selected = ref(0)
 const channel = computed(() => channels[selected.value])
 const lastIndex = channels[0].points.length - 1
@@ -160,14 +160,15 @@ onUnmounted(() => dispose?.())
         <div class="hero-copy">
           <h1 id="main-title">CoreC</h1>
           <p>开源工业数据采集与控制引擎</p>
+          <span class="promise"><span>连接工业设备，在边缘处理数据，</span><span>从业务系统下发控制指令。</span></span>
           <div class="site-actions">
-            <a class="site-button primary" :href="withBase('/guide/quickstart.html')">快速上手 <Icon name="arrow"/></a>
-            <a class="site-button secondary" :href="withBase('/guide/introduction.html')"><Icon name="book"/>阅读文档</a>
+            <a class="site-button primary" :href="withBase('/guide/quickstart.html')">快速开始 <Icon name="arrow"/></a>
+            <a class="site-button secondary" href="https://github.com/CoreC-Dev/CoreC" target="_blank" rel="noopener">查看 GitHub <Icon name="external"/></a>
           </div>
         </div>
         <div class="hero-controls site-width">
           <button class="motion-control" type="button" :aria-label="paused ? '播放信号动画' : '暂停信号动画'" @click="paused = !paused"><Icon :name="paused ? 'play' : 'pause'"/></button>
-          <a href="#dashboard" target="_self" class="scroll-cue">查看信号 <Icon name="down"/></a>
+          <a href="#dashboard" target="_self" class="scroll-cue">查看控制台 <Icon name="down"/></a>
         </div>
       </div>
       <canvas ref="canvas" aria-hidden="true"/>
@@ -215,7 +216,7 @@ onUnmounted(() => dispose?.())
     </div>
     <div id="dashboard" tabindex="-1" @focus="showcase?.focus({ preventScroll: true })"/>
   </section>
-  <slot :sample="sample" :channel="channel" :cursor="cursor"/>
+  <slot :trace="pathFor(channel.points)"/>
 </template>
 
 <style scoped src="./signal.css"></style>
