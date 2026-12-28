@@ -163,11 +163,16 @@ func TestAlertHistoryCap(t *testing.T) {
 func TestAlertRegistryCap(t *testing.T) {
 	am := newAlertManager(time.Hour)
 	rule := testAlertRule{"flood"}
-	for i := range alertRegistryCap + 10 {
-		am.record(rule, alertPoint("d", "t", i))
+	for i := range alertRegistryCap {
+		am.record(rule, alertPoint("d", fmt.Sprint(i), i))
 	}
-	if got := len(am.active); got > alertRegistryCap {
-		t.Errorf("registry size = %d, exceeds cap %d", got, alertRegistryCap)
+	// The first inserted alert is no longer the oldest after a re-fire.
+	oldest := alertKey(rule, "d", "1")
+	am.active[oldest].LastFired = time.Unix(1, 0)
+	am.record(rule, alertPoint("d", "0", 42))
+	am.record(rule, alertPoint("d", "new", 1))
+	if got := len(am.active); got != alertRegistryCap || am.active[oldest] != nil || am.active[alertKey(rule, "d", "0")] == nil {
+		t.Errorf("wrong overflow victim or size: count=%d oldest=%+v", got, am.active[oldest])
 	}
 }
 

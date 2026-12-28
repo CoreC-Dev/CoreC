@@ -175,20 +175,16 @@ func (am *alertManager) record(rule core.Rule, point core.DataPoint) {
 	if ev != nil {
 		am.appendHistoryLocked(*ev)
 	}
-	if len(am.active) > alertRegistryCap {
-		keys := make([]string, 0, len(am.active))
-		for key := range am.active {
-			keys = append(keys, key)
+	for len(am.active) > alertRegistryCap {
+		var oldest *core.Alert
+		for _, candidate := range am.active {
+			if oldest == nil || candidate.LastFired.Before(oldest.LastFired) ||
+				(candidate.LastFired.Equal(oldest.LastFired) && candidate.Key < oldest.Key) {
+				oldest = candidate
+			}
 		}
-		sort.Slice(keys, func(i, j int) bool {
-			return am.active[keys[i]].LastFired.Before(am.active[keys[j]].LastFired)
-		})
-		for _, key := range keys[:len(am.active)-alertRegistryCap] {
-			a := am.active[key]
-			delete(am.active, key)
-			cev := core.AlertEvent{Type: core.AlertCleared, Alert: *a, At: now}
-			am.appendHistoryLocked(cev)
-		}
+		delete(am.active, oldest.Key)
+		am.appendHistoryLocked(core.AlertEvent{Type: core.AlertCleared, Alert: *oldest, At: now})
 	}
 	am.mu.Unlock()
 }
