@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { withBase } from 'vitepress'
+import ChapterCue from './ChapterCue.vue'
 import Icon from './SiteIcon.vue'
 import { useChoice } from './homeMotion'
 
@@ -116,6 +117,7 @@ const arcs = actions.map((_, i) => {
       <a class="section-link text-link" :href="withBase('/guide/rules.html')">了解规则引擎 <Icon name="arrow"/></a>
     </div>
     </div>
+    <ChapterCue to="control" label="查看双向控制"/>
   </section>
 </template>
 
@@ -125,10 +127,10 @@ const arcs = actions.map((_, i) => {
   display: grid; grid-template-columns: 40% 55%; grid-template-areas: 'copy art' 'choices art'; grid-template-rows: max-content 1fr;
   justify-content: space-between; align-items: start; align-content: start;
   /* Center the closed composition; expanding the example only grows downwards. */
-  padding-block: max(3.5svh, (var(--screen) - var(--bar) - var(--fan-height) - 11rem) / 2) 3.5svh;
+  padding-top: max(2.75svh, (var(--screen) - var(--bar) - var(--cue-height) - var(--fan-height) - 11rem) / 2);
 }
 header { grid-area: copy; }
-h2 { font-size: clamp(1.85rem, 3.4vw, 3.45rem); }
+h2 { font-size: clamp(1.85rem, min(3.4vw, 6svh), 3.45rem); }
 .fan { grid-area: art; display: grid; grid-template-rows: repeat(5, 1fr); height: var(--fan-height); position: relative; }
 .fan > svg { position: absolute; top: 0; width: 55%; height: 100%; overflow: visible; }
 .fan g { opacity: .17; transition: opacity var(--settle) var(--ease); }
@@ -181,7 +183,7 @@ h2 { font-size: clamp(1.85rem, 3.4vw, 3.45rem); }
     .fan { view-timeline: --fan; }
     .fan > svg, .prism i { animation: spread var(--ease) both; animation-timeline: --fan; animation-range: entry 4% entry 83%; }
     .prism i { animation-name: turn; }
-    @keyframes spread { from { scale: 1 .09; opacity: .05; } }
+    @keyframes spread { from { opacity: .05; } }
     @keyframes turn { from { rotate: -90deg; scale: .55; } }
   }
 }
@@ -194,7 +196,7 @@ h2 { font-size: clamp(1.85rem, 3.4vw, 3.45rem); }
   .prism { left: 19.3%; }
 }
 @media (max-width: 780px) {
-  .routing { --fan-height: clamp(13rem, 26svh, 22rem); grid-template-columns: 100%; grid-template-rows: auto; grid-template-areas: 'copy' 'art' 'choices' 'result'; padding-block: max(1.35rem, (var(--screen) - var(--bar) - var(--fan-height) - 29rem) / 2) 1.35rem; }
+  .routing { --fan-height: clamp(13rem, 26svh, 22rem); grid-template-columns: 100%; grid-template-rows: auto; grid-template-areas: 'copy' 'art' 'choices' 'result'; padding-top: max(1.35rem, (var(--screen) - var(--bar) - var(--cue-height) - var(--fan-height) - 29rem) / 2); }
   header p.site-body { font-size: .94rem; }
   .fan { margin-top: .95rem; }
   .branch { margin-left: 43%; }

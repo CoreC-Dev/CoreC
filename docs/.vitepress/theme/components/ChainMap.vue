@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { withBase } from 'vitepress'
+import ChapterCue from './ChapterCue.vue'
 import Icon from './SiteIcon.vue'
 import { useChoice, useMark } from './homeMotion'
 
@@ -95,11 +96,12 @@ const wires = computed(() => seats.value.map(({ x, y, visible }, i) => {
     </div>
     <a class="section-link text-link" :href="withBase('/guide/chained-core.html')">探索链式核心 <Icon name="arrow"/></a>
     </div>
+    <ChapterCue to="rules" label="查看规则引擎"/>
   </section>
 </template>
 
 <style scoped>
-.chain-layout { text-align: center; display: flex; flex-direction: column; align-items: center; justify-content: center; padding-block: clamp(1rem, 2svh, 3rem); }
+.chain-layout { text-align: center; display: flex; flex-direction: column; align-items: center; justify-content: center; padding-top: clamp(1rem, 2svh, 3rem); }
 header { width: 100%; display: grid; grid-template-columns: 41% 39%; align-items: center; justify-content: space-between; text-align: left; }
 h2 { font-size: clamp(2rem, min(3.6vw, 5.7svh), 3.9rem); }
 .site-body { margin-top: 0; }
@@ -128,11 +130,6 @@ h2 { font-size: clamp(2rem, min(3.6vw, 5.7svh), 3.9rem); }
   .source span { top: auto; right: calc(100% + 1rem); }
   .chain-hub { width: min(var(--brand-size), 13svh); }
 }
-@media (min-width: 741px) and (max-height: 760px) {
-  .chain-layout { padding-block: .9rem; }
-  .story h3 { font-size: 1.38rem; }
-  .story p { margin-top: .3rem; min-height: 3.4em; line-height: 1.7; }
-}
 .topology-choices { width: min(100%, 40em); font-size: clamp(.95rem, 1.22vw, 1.15rem); position: relative; display: grid; grid-template-columns: repeat(var(--count), 1fr); }
 .topology-choices::before { content: ''; position: absolute; inset: auto 0 0; height: 2px; width: calc(100% / var(--count)); background: linear-gradient(var(--accent) 0 0) no-repeat center / 4em 100%; transform: translateX(calc(100% * var(--choice))); transition: transform var(--move) var(--ease); }
 button { padding: .7rem 0; color: var(--muted); font-weight: 520; }
@@ -140,21 +137,18 @@ button[aria-pressed=true], button:hover { color: var(--ink); }
 .story { margin: 1.65svh auto .6svh; width: min(100%, 39rem); }
 .story h3 { font-size: clamp(1.35rem, 1.95vw, 1.85rem); font-weight: 575; letter-spacing: -.025em; text-wrap: balance; }
 .story p { color: var(--body); line-height: 1.9; margin-top: .55rem; text-wrap: balance; min-height: 3.8em; }
-@media (prefers-reduced-motion: no-preference) {
-  @supports (animation-timeline: view()) and (animation-range: entry) {
-    .topology { view-timeline: --branch; }
-    .seat, .topology > svg { animation: branch var(--ease) both; animation-timeline: --branch; animation-range: entry 5% entry 85%; }
-    .seat { animation-name: spread; transform-origin: 0 0; }
-    @keyframes branch { from { scale: .08 .22; opacity: 0; } }
-    @keyframes spread { from { translate: 50% 50%; scale: .01; } }
-  }
+@media (min-width: 741px) and (max-height: 760px) {
+  .chain-layout { padding-top: .9rem; }
+  .story h3 { font-size: 1.38rem; }
+  .story p { margin-top: .3rem; min-height: 3.4em; line-height: 1.7; }
+  .topology { height: clamp(10.75rem, 60svh - 13.5rem, 30svh); }
 }
 @media (max-width: 740px) {
-  .chain-layout { padding-block: 1.4rem; }
+  .chain-layout { padding-top: 1.4rem; }
   h2 { font-size: clamp(1.8rem, 7.3vw, 2.6rem); }
   header { display: block; }
   .site-body { margin-top: 1rem; }
-  .topology { --brand-size: clamp(2.85rem, 13vw, 4.6rem); margin-block: 1rem 1.55rem; height: clamp(12rem, 25svh, 17rem); }
+  .topology { --brand-size: clamp(2.85rem, 13vw, 4.6rem); margin-block: .8rem 1.35rem; height: clamp(12rem, 25svh, 17rem); }
   .symbol:not(.chain-hub) { width: clamp(2.15rem, min(10vw, 4.8svh), 3.5rem); }
   .symbol span { font-size: clamp(.75rem, min(3.42vw, 1.6svh), .93rem); top: calc(100% + .3rem); }
   .chain-hub span { top: calc(100% + 1.15rem); }

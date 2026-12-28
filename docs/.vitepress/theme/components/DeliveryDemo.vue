@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { withBase } from 'vitepress'
+import ChapterCue from './ChapterCue.vue'
 import Icon from './SiteIcon.vue'
 import { useChoice, useMark } from './homeMotion'
 
@@ -82,12 +83,13 @@ const status = computed(() => [
       </div>
       <a class="section-link text-link" :href="withBase('/architecture/dataflow.html')">了解数据分发与补发机制 <Icon name="arrow"/></a>
     </div>
+    <ChapterCue to="deploy" label="查看部署与集成"/>
   </section>
 </template>
 
 <style scoped>
-.delivery { --accent: #78edd2; color: #f4f8fc; background: radial-gradient(ellipse 47% 57% at 67% 45%, #103347, transparent), #070f1a; text-align: center; isolation: isolate; }
-.sheet { display: flex; flex-direction: column; justify-content: center; padding-block: clamp(1.25rem, 3.4svh, 4rem); }
+.delivery { --accent: #78edd2; --muted: #afc2d7; color: #f4f8fc; background: radial-gradient(ellipse 47% 57% at 67% 45%, #103347, transparent), #070f1a; text-align: center; isolation: isolate; }
+.sheet { display: flex; flex-direction: column; justify-content: center; padding-top: clamp(1.25rem, 3.4svh, 4rem); }
 .simulation { display: grid; grid-template-columns: 31% 60%; align-items: center; justify-content: space-between; margin: 4svh 0 2.6svh; }
 .conditions { display: grid; border-top: 1px solid #fff2; }
 button { display: grid; grid-template-columns: 1fr auto 1.25rem; align-items: center; gap: .8rem; text-align: left; min-height: clamp(3.6rem, 8.8svh, 5.6rem); font-weight: 520; font-size: clamp(1rem, 1.32vw, 1.28rem); border-bottom: 1px solid #fff2; position: relative; }
@@ -143,19 +145,23 @@ g:nth-child(n+4) .spark { animation-delay: 1.15s; }
   button { gap: .6rem; }
   .network { grid-template-columns: 4rem 1fr 4rem; }
 }
-@media (min-width: 821px) and (max-height: 820px) {
-  .sheet { padding-block: 1rem; }
+@media (min-width: 821px) and (max-height: 885px) {
+  .sheet { padding-top: 1rem; }
   .simulation { margin: 2.6svh 0 1.25svh; }
   .network { height: max(14rem, 33svh); }
   .cause { margin-top: 3.2rem; }
   .cause p { font-size: .94rem; line-height: 1.7; min-height: 5.1em; }
 }
+@media (min-width: 821px) and (max-height: 700px) {
+  .simulation { margin: 1.5svh 0 .65svh; }
+  .cause p { margin-top: .35rem; min-height: 3.4em; }
+}
 @media (max-width: 820px) {
-  .simulation { grid-template-columns: 100%; margin: 1.2rem 0 .5rem; gap: 1.35rem; }
-  .sheet { padding-block: 1.5rem; }
+  .simulation { grid-template-columns: 100%; margin: 1rem 0 .5rem; gap: 1rem; }
+  .sheet { padding-top: 1.5rem; }
   .site-title { font-size: clamp(1.55rem,6.8vw,2.4rem); }
   .conditions { grid-template-columns: repeat(3,1fr); gap: 0 .65rem; border: 0; }
-  button { display: flex; flex-direction: column; justify-content: center; align-items: center; min-height: 3.95rem; gap: .2rem; font-size: clamp(.79rem, 3.6vw, 1rem); }
+  button { display: flex; flex-direction: column; justify-content: center; align-items: center; min-height: 3.5rem; gap: .2rem; font-size: clamp(.79rem, 3.6vw, 1rem); }
   button svg { display: none; }
   button::after { content: ''; position: absolute; inset: auto 0 -1px; height: 2px; background: var(--accent); scale: 0 1; transition: scale var(--settle) var(--ease); }
   button[aria-pressed=true]::after { scale: 1; }

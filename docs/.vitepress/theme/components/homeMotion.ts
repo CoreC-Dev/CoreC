@@ -1,4 +1,4 @@
-import { computed, inject, onMounted, onUnmounted, provide, ref, shallowRef, watch } from 'vue'
+import { computed, inject, onMounted, onUnmounted, provide, ref, shallowRef } from 'vue'
 import type { ComputedRef, InjectionKey, Ref } from 'vue'
 import { withBase } from 'vitepress'
 
@@ -38,73 +38,6 @@ export function useChoice<T>(initial: T) {
   return { current, choose }
 }
 
-// Only the artwork and copy follow the spring. The browser owns scrolling, focus and anchors.
-function followScroll(root: HTMLElement, playing: Ref<boolean>) {
-  const layers = new Set<HTMLElement>()
-  // The two diagrams share a measured scroll timeline. Keep their coordinate
-  // system fixed and let the surrounding text trail the moving junction.
-  const targets = root.querySelectorAll<HTMLElement>(
-    'main > .chapter > .sheet, .network-story .sheet > :not(.atlas, .topology)',
-  )
-  const near = window.IntersectionObserver && new IntersectionObserver(entries => {
-    for (const entry of entries) {
-      const layer = entry.target as HTMLElement
-      if (entry.isIntersecting) layers.add(layer)
-      else { layers.delete(layer); layer.style.transform = '' }
-    }
-  }, { rootMargin: '120px 0px' })
-  for (const target of targets) {
-    if (near) near.observe(target)
-    else layers.add(target)
-  }
-  let y = window.scrollY, frame = 0, last = 0, offset = 0, velocity = 0
-  function step(now: number) {
-    frame = 0
-    const dt = Math.max(0, Math.min((now - last) / 1000, .05))
-    last = now
-    const delta = window.scrollY - y
-    y = window.scrollY
-    const limit = Math.min(54, window.innerHeight * .065)
-    if (!playing.value || !layers.size || Math.abs(delta) > window.innerHeight * .65) {
-      offset = velocity = 0
-    } else {
-      // Critically damped return, independent of display refresh rate.
-      const rate = 19, decay = Math.exp(-rate * dt)
-      const impulse = (velocity + rate * offset) * dt
-      offset = Math.max(-limit, Math.min(limit, (offset + impulse) * decay + delta * .34))
-      velocity = (velocity - rate * impulse) * decay
-    }
-    if (Math.abs(offset) > .1 || Math.abs(velocity) > 2) frame = requestAnimationFrame(step)
-    else offset = velocity = 0
-    root.toggleAttribute('data-drifting', Boolean(frame))
-    const shift = frame ? `translate3d(0,${offset.toFixed(2)}px,0)` : ''
-    for (const layer of layers) layer.style.transform = shift
-  }
-  function move() {
-    if (frame) return
-    if (!playing.value) { y = window.scrollY; return }
-    last = performance.now()
-    frame = requestAnimationFrame(step)
-  }
-  function reset() {
-    cancelAnimationFrame(frame)
-    frame = offset = velocity = 0
-    root.removeAttribute('data-drifting')
-    y = window.scrollY
-    for (const layer of layers) layer.style.transform = ''
-  }
-  const stop = watch(playing, reset)
-  window.addEventListener('resize', reset)
-  window.addEventListener('scroll', move, { passive: true })
-  return () => {
-    stop()
-    near?.disconnect()
-    cancelAnimationFrame(frame)
-    window.removeEventListener('resize', reset)
-    window.removeEventListener('scroll', move)
-  }
-}
-
 export function useHomeMotion(root: Ref<HTMLElement | undefined>) {
   const paused = ref(false)
   const allowed = ref(false)
@@ -126,9 +59,19 @@ export function useHomeMotion(root: Ref<HTMLElement | undefined>) {
       if (observer) observer.observe(target)
       else target.setAttribute('data-awake', '')
     }
-    const release = followScroll(page, playing)
+    // Each instant step of a wheel transition can emit scrollend. Only resume
+    // the decorative paths once the viewport has actually come to rest.
+    let resume = 0
+    const rest = () => page.removeAttribute('data-scrolling')
+    function scroll() {
+      page.toggleAttribute('data-scrolling', true)
+      window.clearTimeout(resume)
+      resume = window.setTimeout(rest, 100)
+    }
+    document.addEventListener('scroll', scroll, { passive: true })
     dispose = () => {
-      release()
+      document.removeEventListener('scroll', scroll)
+      window.clearTimeout(resume)
       observer?.disconnect()
       media.removeEventListener('change', sync)
       document.removeEventListener('visibilitychange', sync)

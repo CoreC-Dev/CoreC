@@ -6,6 +6,7 @@ import ProtocolFlow from './ProtocolFlow.vue'
 import RuleTuner from './RuleTuner.vue'
 import ControlFlow from './ControlFlow.vue'
 import DeliveryDemo from './DeliveryDemo.vue'
+import ChapterCue from './ChapterCue.vue'
 import Icon from './SiteIcon.vue'
 import { useHomeMotion } from './homeMotion'
 import { settleWheel } from './wheel'
@@ -97,14 +98,15 @@ onMounted(() => {
   }
   // Keep the router's initial scroll instant until the enhanced stage has its final height.
   const hash = location.hash
-  const target = landmarks.find(node => `#${node.id}` === hash)
+  const footer = home.value!.querySelector('footer')!
+  const target = [...landmarks, footer].find(node => `#${node.id}` === hash)
   nextTick(() => requestAnimationFrame(() => {
     if (!header.value) return
     if (target && location.hash === hash && history.state?.scrollPosition == null) {
       target.scrollIntoView({ behavior: 'instant' })
     }
     measureSections()
-    stopWheel = settleWheel(landmarks, header.value, home.value!.querySelector('footer')!)
+    stopWheel = settleWheel(landmarks, header.value, footer)
     ready.value = true
   }))
   measureSections()
@@ -198,6 +200,7 @@ onUnmounted(() => {
           <a :href="docs('guide/mcp')">MCP</a><a href="https://dash.liusy.eu.org/" target="_blank" rel="noopener">Dashboard <Icon name="external"/></a>
         </nav>
         </div>
+        <ChapterCue to="resources" label="查看文档与示例"/>
       </section>
 
       <section id="resources" class="chapter" tabindex="-1" aria-labelledby="docs-title">
@@ -214,10 +217,11 @@ onUnmounted(() => {
             </a>
           </div>
         </div>
+        <ChapterCue to="footer" label="前往页脚"/>
       </section>
     </main>
 
-    <footer class="site-footer">
+    <footer id="footer" class="site-footer" tabindex="-1">
       <div class="site-width">
         <div class="end-links">
           <span class="mantra" lang="en">Connect <i/> Collect <i/> Control</span>

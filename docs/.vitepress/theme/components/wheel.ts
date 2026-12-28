@@ -1,85 +1,85 @@
-const intentThreshold = 12
-
-// A tall chapter has a continuous reading range, not just a snap point.
+// The first two screens fill the viewport; subsequent chapters clear the masthead.
 export function wheelLanding(starts: number[], bar: number, height: number, pageHeight: number,
-  from: number, y: number, delta: number) {
-  const direction = Math.sign(delta)
-  const intent = Math.abs(delta) >= intentThreshold
-  let target = y, distance = Infinity
+  y: number, delta: number) {
+  if (!delta) return y
+  const room = Math.max(1, height - bar)
+  let previous = 0
   for (let i = 0; i < starts.length; i++) {
-    // The hero and Dashboard align to the viewport. A tall, unpinned intro
-    // can scroll until the next screen's header clearance is visible.
     const top = Math.min(starts[i] - (i < 2 ? 0 : bar), pageHeight - height)
+    if (y < top - 1) return delta > 0 ? top : previous
+
+    // Show the rest of a tall chapter before crossing its boundary. An unpinned
+    // intro also needs to clear the header at the start of the Dashboard.
     const next = starts[i + 1] ?? pageHeight
-    const bottom = Math.max(top, next - height + (i === 0 && next > height ? bar : 0))
-    const nearest = Math.max(top, Math.min(y, bottom))
-    if (from >= top - 1 && from <= bottom + 1) {
-      if (direction > 0 && from < bottom - 1) return nearest
-      if (direction < 0 && from > top + 1) return nearest
+    const end = Math.max(top, next - height + (i === 0 && next > height ? bar : 0))
+    if (y <= end + 1) {
+      if (delta < 0) return y > top + 1 ? Math.max(top, y - room) : previous
+      if (y < end - 1) return Math.min(end, y + room)
     }
-    // Tiny residual trackpad deltas should not advance another screen.
-    const edge = !intent ? nearest : direction > 0 ? top : bottom
-    if (intent && (edge - from) * direction <= 1) continue
-    const gap = Math.abs(edge - y)
-    if (gap < distance) { distance = gap; target = edge }
+    previous = end
   }
-  return target
+  return previous
 }
 
-// Follow native wheel travel, including trackpad inertia. Other inputs never arm a landing.
+const gestureGap = 180
+
 export function settleWheel(landmarks: HTMLElement[], header: HTMLElement, footer: HTMLElement) {
   const controller = new AbortController()
-  const options = { passive: true, signal: controller.signal }
-  let last = window.scrollY, from = last, delta = 0, timer = 0
-  let landing: number | undefined
+  const { signal } = controller
+  const nodes = [...landmarks, footer]
+  const motion = window.matchMedia('(prefers-reduced-motion: no-preference)')
+  let direction = 0, nextGesture = 0, frame = 0, target = 0
 
-  function cancel() {
-    window.clearTimeout(timer)
-    timer = delta = 0
-    landing = undefined
+  function reset() {
+    window.cancelAnimationFrame(frame)
+    frame = direction = 0
   }
-  function settle() {
-    const y = window.scrollY
-    const starts = [...landmarks, footer].map(node => node.getBoundingClientRect().top + y)
-    const doc = document.documentElement
-    const top = wheelLanding(starts, header.getBoundingClientRect().height, doc.clientHeight, doc.scrollHeight, from, y, delta)
-    timer = 0
-    if (Math.abs(top - y) < 1) return cancel()
-    landing = top
-    window.scrollTo({ top })
-  }
-  function schedule() {
-    window.clearTimeout(timer)
-    timer = window.setTimeout(settle, 110)
+  function travel(from: number) {
+    const distance = target - from
+    const start = performance.now()
+    const duration = Math.min(560, 220 + 10 * Math.sqrt(Math.abs(distance)))
+    let expected: number | undefined
+    function move(now: number) {
+      // Let a focus change or an external scroll take over rather than fighting it.
+      if (expected !== undefined && Math.abs(window.scrollY - expected) > 1) return reset()
+      const t = motion.matches ? Math.max(0, Math.min(1, (now - start) / duration)) : 1
+      // One viewport, one curve: respond on the first frame and coast to zero velocity.
+      const eased = t * (.4 + t * (2.2 - 1.6 * t))
+      expected = t === 1 ? target : from + distance * eased
+      window.scrollTo({ top: expected, behavior: 'instant' })
+      frame = t < 1 ? window.requestAnimationFrame(move) : 0
+      // A busy main thread can deliver input from this transition after its last frame.
+      if (t === 1) nextGesture = Math.max(nextGesture, performance.now())
+    }
+    if (!motion.matches || Math.abs(distance) <= 1) window.scrollTo({ top: target, behavior: 'instant' })
+    else frame = window.requestAnimationFrame(move)
   }
   function wheel(event: WheelEvent) {
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+    if (!event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
         Math.abs(event.deltaX) >= Math.abs(event.deltaY) ||
         (event.target instanceof Element && event.target.closest('dialog, #main-menu.expanded'))) return
-    // A native smooth scroll can keep running through an opposite wheel tick.
-    if (landing !== undefined) {
-      window.scrollTo({ top: window.scrollY, behavior: 'instant' })
-      landing = undefined
-    }
-    // The compositor may still be travelling in the old direction on this frame.
+
+    // Act on the first tick, not the distance travelled. The rest of the gesture
+    // (including trackpad inertia) must not restart the transition.
+    event.preventDefault()
     const sign = Math.sign(event.deltaY)
-    if (Math.sign(delta) !== sign) {
-      from = last
-      delta = 0
-    }
-    delta += event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? event.deltaY : sign * intentThreshold
-    schedule()
+    const continuation = sign === direction && (frame || event.timeStamp < nextGesture)
+    nextGesture = performance.now() + gestureGap
+    if (continuation) return
+
+    const y = window.scrollY
+    const starts = nodes.map(node => node.getBoundingClientRect().top + y)
+    const doc = document.documentElement
+    // Reversing even before the first animation frame returns to the departure stop.
+    target = wheelLanding(starts, header.offsetHeight, doc.clientHeight, doc.scrollHeight, frame ? target : y, sign)
+    reset()
+    direction = sign
+    travel(y)
   }
-  function scroll() {
-    last = window.scrollY
-    if (landing !== undefined && Math.abs(landing - last) <= 1) cancel()
-    if (timer) schedule()
+  window.addEventListener('wheel', wheel, { passive: false, signal })
+  for (const event of ['pointerdown', 'touchstart', 'keydown', 'resize', 'pagehide', 'hashchange', 'popstate']) {
+    window.addEventListener(event, reset, { passive: true, signal })
   }
-  window.addEventListener('wheel', wheel, options)
-  window.addEventListener('scroll', scroll, options)
-  for (const event of ['pointerdown', 'touchstart', 'keydown', 'hashchange', 'popstate', 'resize', 'pagehide']) {
-    window.addEventListener(event, cancel, options)
-  }
-  document.addEventListener('visibilitychange', cancel, options)
-  return () => { cancel(); controller.abort() }
+  document.addEventListener('visibilitychange', reset, { signal })
+  return () => { reset(); controller.abort() }
 }

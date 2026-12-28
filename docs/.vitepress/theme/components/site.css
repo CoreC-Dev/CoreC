@@ -24,6 +24,7 @@
   --bar: 4.25rem;
   --screen: 100vh;
   --screen: 100svh;
+  --cue-height: clamp(44px, 10svh - 20px, 80px);
   --clock: paused;
   background: var(--paper);
   color: var(--ink);
@@ -123,8 +124,12 @@ html:has(.network-story dialog:modal) { overflow: hidden; }
 
 .site-title { font-size: clamp(2.1rem,min(3.6vw, 6svh),3.9rem); font-weight: 580; letter-spacing: -.038em; line-height: 1.32; text-wrap: balance; }
 .site-body { font-size: clamp(1rem, 1.25vw, 1.25rem); line-height: 1.85; color: var(--body); margin-top: 1.35rem; text-wrap: pretty; }
-/* The landing position stays fixed while the sheet follows the scroll gesture. */
-.chapter { display: grid; grid-template-columns: minmax(0,1fr); min-height: calc(var(--screen) - var(--bar)); scroll-margin-top: var(--bar); }
+.chapter { display: grid; grid-template: 1fr var(--cue-height) / minmax(0,1fr); min-height: calc(var(--screen) - var(--bar)); scroll-margin-top: var(--bar); }
+.chapter-cue { display: flex; flex-direction: column; align-items: center; justify-content: center; justify-self: center; min-width: 44px; min-height: 44px; color: var(--muted); border-radius: 1.5rem; }
+.chapter-cue svg { width: 22px; height: 22px; transition: scale var(--quick) var(--ease); }
+.chapter-cue:is(:hover,:focus-visible) { color: var(--accent); }
+.corec-site .chapter-cue:focus-visible { outline-offset: -2px; }
+.chapter-cue:active svg { scale: .84; }
 .sheet { align-content: center; min-width: 0; }
 .chapter:focus { outline: none; }
 .chapter:focus-visible .site-title { text-decoration: underline var(--accent) 2px; text-underline-offset: .15em; }
@@ -139,14 +144,16 @@ html:has(.network-story dialog:modal) { overflow: hidden; }
   .playing [data-awake] { --clock: running; }
   .playing :is(.masthead, [data-awake], .runway) img { will-change: transform; }
   .corec-site .spark { animation: cc-send 3.6s cubic-bezier(.36,.05,.3,1) infinite both var(--clock); }
-  .corec-site[data-drifting] .spark { animation-play-state: paused; }
+  .chapter-cue svg { animation: cc-bob 2.8s ease-in-out infinite var(--clock); }
+  .corec-site[data-scrolling] :is(.spark, .chapter-cue svg) { animation-play-state: paused; }
+  @keyframes cc-bob { 50% { translate: 0 4px; } }
   @keyframes cc-send { from { stroke-dashoffset: 6; } 52%, to { stroke-dashoffset: -106; } }
   @keyframes cc-ring { from { opacity: .8; scale: .85; } 68%, to { opacity: 0; scale: 2.8; } }
   .mantra i { animation: cc-beat 3s ease-in-out infinite var(--clock); }
   .mantra i + i { animation-delay: .5s; }
   @keyframes cc-beat { 0%, 45%, 100% { scale: 1; opacity: .68; } 19% { scale: 1.55; opacity: 1; } }
 }
-.deployment { display: flex; flex-direction: column; justify-content: center; padding-block: 3.5svh; }
+.deployment { display: flex; flex-direction: column; justify-content: center; padding-top: 3.5svh; }
 .deploy-intro { display: flex; align-items: center; justify-content: space-between; }
 .blueprint { width: 44%; max-width: 35rem; color: var(--accent); display: grid; place-items: center; }
 .blueprint svg, .blueprint img { grid-area: 1 / 1; width: 100%; height: auto; }
@@ -162,17 +169,17 @@ html:has(.network-story dialog:modal) { overflow: hidden; }
 .integrations a { display: inline-flex; align-items: center; min-height: 2.6rem; font-weight: 550; gap: .4em; }
 .integrations svg { width: 1em; }
 .integrations a:hover { color: var(--accent); }
-.resources { display: grid; grid-template-columns: 36% 57%; column-gap: 7%; align-items: start; padding-block: 2rem; }
+.resources { display: grid; grid-template-columns: 36% 57%; column-gap: 7%; align-items: start; padding-top: 2rem; }
 .resource-mark { width: clamp(4rem, 7vw, 6rem); height: auto; margin: 0 0 1.25rem -3%; }
 .resources .site-title span { white-space: nowrap; }
 .resources .text-link { margin-top: 1.25rem; color: var(--accent); }
 .resources .site-body { max-width: 19em; }
-.resource-index a { display: grid; align-items: center; grid-template-columns: minmax(6em,.56fr) 1fr 1.5rem; gap: 1rem; min-height: 5.4rem; border-bottom: 1px solid var(--line); }
+.resource-index a { display: grid; align-items: center; grid-template-columns: minmax(6em,.56fr) 1fr 1.5rem; gap: 1rem; min-height: clamp(4rem, 12svh, 5.4rem); border-bottom: 1px solid var(--line); }
 .resource-index a:first-child { border-top: 1px solid var(--line); }
 .resource-index h3 { font-weight: 560; font-size: 1.2rem; }
 .resource-index a:hover { color: var(--accent); }
 .resource-index span { color: var(--body); font-size: 1rem; line-height: 1.6; }
-.site-footer { position: relative; padding-block: 1rem 5.5vw; overflow: hidden; background: radial-gradient(ellipse 45% 65% at 15% 105%, #8766fa29, transparent), radial-gradient(ellipse 75% 78% at 68% 106%, #52ddd436, transparent); }
+.site-footer { position: relative; scroll-margin-top: var(--bar); padding-block: 1rem 5.5vw; overflow: hidden; background: radial-gradient(ellipse 45% 65% at 15% 105%, #8766fa29, transparent), radial-gradient(ellipse 75% 78% at 68% 106%, #52ddd436, transparent); }
 .end-links, .end-links a { display: flex; gap: 2rem; align-items: center; }
 .end-links { font-size: .96rem; border-top: 1px solid var(--line); padding-top: 2rem; }
 .end-links > span { margin-right: auto; color: var(--muted); }
@@ -191,13 +198,12 @@ html:has(.network-story dialog:modal) { overflow: hidden; }
   html:has(.corec-site)::view-transition-old(root),
   html:has(.corec-site)::view-transition-new(root) { animation-duration: 160ms; }
   @supports (animation-timeline: view()) and (animation-range: entry) {
-    .resources > div, .modes > div, .end-type, .delivery {
+    .resources > div, .modes > div, .delivery {
       animation: cc-arrive linear both;
       animation-timeline: view();
       animation-range: entry 0% entry 80%;
     }
     .delivery { animation-name: cc-open; animation-range: entry 0% entry 52%; }
-    .end-type { animation-name: cc-signature; }
     .signature-flow {
       animation: cc-ink linear both;
       animation-timeline: view();
@@ -223,9 +229,8 @@ html:has(.network-story dialog:modal) { overflow: hidden; }
   .corec-site :is(button,summary,.text-link,.site-button,.top-link):active { scale: none; opacity: .76; }
   .corec-site :is(a,button):hover svg { translate: none; }
 }
-@keyframes cc-arrive { from { opacity: .45; translate: 0 40px; } }
+@keyframes cc-arrive { from { opacity: .45; } }
 @keyframes cc-open { from { clip-path: inset(0 6% round 2rem); } to { clip-path: inset(0 0 round 0); } }
-@keyframes cc-signature { from { translate: 0 18%; scale: .96; } }
 @keyframes cc-ink { from { opacity: 1; } 55% { opacity: .88; } to { opacity: 0; } }
 
 @media (max-width: 1100px) {
@@ -266,6 +271,16 @@ html:has(.network-story dialog:modal) { overflow: hidden; }
   .resource-index span { font-size: .875rem; }
   .end-links { gap: 1.15rem; font-size: .85rem; }
 }
+@media (min-width: 851px) and (max-height: 740px) {
+  .blueprint { width: min(44%, 65svh); }
+  .modes { margin: 3svh 0 2svh; }
+  .integrations { padding-block: .65rem; }
+}
+@media (max-width: 850px) and (max-height: 840px) {
+  .corec-site { --cue-height: 44px; }
+  .chapter > .sheet { padding-top: .75rem; }
+  .resource-index a { min-height: 4.25rem; }
+}
 @media (max-width: 700px) {
   .corec-site { --header: 4.25rem; }
   .site-width { width: 88%; }
@@ -283,7 +298,7 @@ html:has(.network-story dialog:modal) { overflow: hidden; }
   .integrations { font-size: .87rem; column-gap: .95rem; padding-block: .65rem; }
   .end-links { flex-wrap: wrap; }
   .end-links > span { flex-basis: 100%; }
-  .resources { grid-template-columns: 1fr; gap: 1rem; padding-block: 1.35rem; }
+  .resources { grid-template-columns: 1fr; gap: 1rem; padding-top: 1.35rem; }
   .resource-mark { margin: 0 0 .8rem -.5rem; }
   .resources .text-link { margin-top: .5rem; min-height: 2.7rem; }
   .end-links { gap: 1rem; font-size: .8rem; padding-top: 1.5rem; }
@@ -298,7 +313,7 @@ html:has(.network-story dialog:modal) { overflow: hidden; }
   .site-icon svg { width: 19px; }
   .wordmark { font-size: 1.365rem; }
   .utilities .github { display: none; }
-  .resource-index a { grid-template-columns: 1fr 1.5rem; padding-block: .65rem; row-gap: .16rem; }
+  .resource-index a { grid-template-columns: 1fr 1.5rem; padding-block: .5rem; row-gap: .16rem; }
   .resource-index span { grid-column: 1; }
   .resource-index svg { grid-column: 2; grid-row: 1 / 3; }
 }
