@@ -81,7 +81,7 @@ func checkRequiredBufferRollback(t *testing.T, e *CoreCEngine, err error) {
 		t.Fatalf("failed start not rolled back: status=%s ctx=%v", e.Status(), e.runtime.ctx.Err())
 	}
 	for _, f := range []*os.File{e.writes.deadLetters.store.file, e.writes.writeAudits.store.file} {
-		if _, err := f.Stat(); !errors.Is(err, os.ErrClosed) {
+		if err := f.Sync(); !errors.Is(err, os.ErrClosed) {
 			t.Fatalf("%s left open after rollback: %v", f.Name(), err)
 		}
 	}

@@ -1,7 +1,7 @@
 // Run from a checkout, not a directory selected by the caller's current shell.
 import { execFileSync, spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { normalize, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const root = resolve(import.meta.dirname, '..')
@@ -48,7 +48,8 @@ async function probe() {
   }
 }
 
-if (exec('git', 'rev-parse', '--show-toplevel') !== root) throw new Error('Wrong Git root')
+const gitRoot = exec('git', 'rev-parse', '--show-toplevel')
+if (normalize(gitRoot) !== root) throw new Error('Wrong Git root')
 function printUxReview() {
   const guide = readFileSync(resolve(root, 'AGENTS.md'), 'utf8')
   const section =
