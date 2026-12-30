@@ -1,15 +1,38 @@
 package route
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 )
+
+// Reviewed restores are optional for standalone ConfigTransactions providers.
+// A provider must compare the digest against the bytes it actually applies.
+type reviewedBackupRestorer interface {
+	RestoreReviewed(name, remote string, condition IfMatch, digest string) (ConfigReceipt, error)
+}
+
+const (
+	backupDigestHeader = "X-Backup-SHA256"
+	backupMatchHeader  = "If-Backup-SHA256"
+)
+
+var (
+	backupDigestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	activeTagPattern    = regexp.MustCompile(`^"[^",[:space:]]+"$`)
+)
+
+// BackupSHA256 identifies the original bytes, including comments and line endings.
+func BackupSHA256(content string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+}
 
 // ConfigBackupInfo is the wire shape for one persisted configuration backup
 // file, as returned by GET /configs/backups. It deliberately carries only
@@ -50,6 +73,8 @@ var (
 	// applied, so the active configuration is left untouched. Handlers
 	// surface it as 400 with the underlying message.
 	ErrBackupInvalid = errors.New("config backup failed validation")
+	// ErrBackupChanged means the name no longer identifies the reviewed bytes.
+	ErrBackupChanged = errors.New("backup changed; review the backup again before restoring")
 )
 
 // getConfigBackups handles GET /configs/backups. It returns metadata for
@@ -125,6 +150,10 @@ func getConfigBackupContent(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	if _, ok := ConfigOps.(reviewedBackupRestorer); ok {
+		w.Header().Set(backupDigestHeader, BackupSHA256(yamlText))
+	}
 	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	if _, err := io.WriteString(w, yamlText); err != nil {
@@ -167,6 +196,18 @@ func createConfigBackup(w http.ResponseWriter, r *http.Request) {
 	render(w, r, http.StatusCreated, map[string]string{"name": name})
 }
 
+func validBackupConditions(w http.ResponseWriter, r *http.Request, condition IfMatch, digest []string) bool {
+	if len(condition) != 1 || !activeTagPattern.MatchString(condition[0]) {
+		renderError(w, r, http.StatusPreconditionRequired, ErrConfigVersionRequired.Error())
+		return false
+	}
+	if len(digest) != 1 || !backupDigestPattern.MatchString(digest[0]) {
+		renderError(w, r, http.StatusPreconditionRequired, "a single If-Backup-SHA256 digest is required")
+		return false
+	}
+	return true
+}
+
 // restoreConfigBackup handles POST /configs/backups/{name}/restore. The
 // executor runs the backup content through the exact same chain as
 // PUT /configs (parse → validate → ApplyConfig → persist) — a backup is
@@ -175,13 +216,44 @@ func createConfigBackup(w http.ResponseWriter, r *http.Request) {
 // failures after a successful validation surface as masked 500s like
 // PUT /configs.
 func restoreConfigBackup(w http.ResponseWriter, r *http.Request) {
-	if RestoreConfigBackupFunc == nil {
-		renderInternalError(w, r, fmt.Errorf("config backup restore endpoint not wired"))
+	if unsupportedCondition(w, r) {
 		return
 	}
 	name := chi.URLParam(r, "name")
-	if err := RestoreConfigBackupFunc(name); err != nil {
+	condition := r.Header.Values("If-Match")
+	digest := r.Header.Values(backupMatchHeader)
+	var receipt ConfigReceipt
+	var err error
+	switch {
+	case digest != nil || r.URL.Query().Has("reviewed"):
+		// The query opt-in prevents a stripped header from downgrading a
+		// reviewed request to a legacy name-only restore.
+		ops, ok := ConfigOps.(reviewedBackupRestorer)
+		if !ok {
+			renderError(w, r, http.StatusNotImplemented, "reviewed backup restore unavailable")
+			return
+		}
+		if !validBackupConditions(w, r, condition, digest) {
+			return
+		}
+		receipt, err = ops.RestoreReviewed(name, r.RemoteAddr, condition, digest[0])
+		if err == nil {
+			w.Header().Set(backupDigestHeader, digest[0])
+		}
+	case ConfigOps != nil:
+		receipt, err = ConfigOps.Restore(name, r.RemoteAddr, condition)
+	case RestoreConfigBackupFunc != nil:
+		err = RestoreConfigBackupFunc(name)
+	default:
+		renderInternalError(w, r, fmt.Errorf("config backup restore endpoint not wired"))
+		return
+	}
+	if err != nil {
 		switch {
+		case errors.Is(err, ErrConfigChanged):
+			renderError(w, r, http.StatusPreconditionFailed, ErrConfigChanged.Error())
+		case errors.Is(err, ErrBackupChanged):
+			renderError(w, r, http.StatusPreconditionFailed, ErrBackupChanged.Error())
 		case errors.Is(err, ErrInvalidBackupName):
 			slog.Warn("config backup restore rejected: invalid backup name",
 				"method", r.Method,
@@ -215,6 +287,7 @@ func restoreConfigBackup(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	receipt.setHeaders(w.Header())
 	slog.Info("config backup restored",
 		"method", r.Method,
 		"action", "restore",

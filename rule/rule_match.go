@@ -2,111 +2,62 @@ package rule
 
 import (
 	"github.com/CoreC-Dev/CoreC/core"
+	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/vm"
 )
 
-// sequencer is an optional interface rule wrappers implement to expose
-// their build-order position, used as the tie-break when two rules share
-// a priority: same-priority rules evaluate in configuration order, with
-// universal and driver rules interleaved. Rules that do not implement it
-// sort with sequence 0 (listA first on equal priority).
-type sequencer interface {
-	Seq() int
+// A mismatch may skip the VM only when it also rules out evaluation
+// errors. Only leading, infallible string equalities in an AND chain
+// qualify. The first other operand ends the scan, even inside parentheses.
+type matchGuard struct {
+	driver string
+	tag    string
 }
 
-// ruleSeq returns the build-order position of r, or 0 when r does not
-// expose one.
-func ruleSeq(r core.Rule) int {
-	if s, ok := r.(sequencer); ok {
-		return s.Seq()
+func (g *matchGuard) collect(node ast.Node) bool {
+	b, ok := node.(*ast.BinaryNode)
+	if !ok {
+		return false
 	}
-	return 0
+	switch b.Operator {
+	case "&&", "and":
+		return g.collect(b.Left) && g.collect(b.Right)
+	case "==":
+		id, ok := b.Left.(*ast.IdentifierNode)
+		literal, isString := b.Right.(*ast.StringNode)
+		if !ok || !isString {
+			return false
+		}
+		switch id.Value {
+		case "driver":
+			g.driver = literal.Value
+		case "tag":
+			g.tag = literal.Value
+		default:
+			return false
+		}
+		return true
+	}
+	return false
 }
 
-// matchMerged evaluates two priority-sorted rule lists in global priority
-// order and collects all matching rules until a terminal match (a rule
-// with Continue() == false). It uses a two-pointer merge so the evaluation
-// order is identical to a single sorted list. On equal priority the
-// build-order sequence breaks the tie: the rule that appeared first in
-// the configuration evaluates first, regardless of which list it came
-// from.
-//
-// When every rule is terminal (Continue() == false, the default), the
-// first match is returned and the slice contains exactly one element.
-func (e *Engine) matchMerged(point core.DataPoint, listA, listB []core.Rule) []*MatchResult {
-	var results []*MatchResult
-	i, j := 0, 0
-	for i < len(listA) && j < len(listB) {
-		var r core.Rule
-		pa, pb := listA[i].Priority(), listB[j].Priority()
-		if pa < pb || (pa == pb && ruleSeq(listA[i]) <= ruleSeq(listB[j])) {
-			r = listA[i]
-			i++
-		} else {
-			r = listB[j]
-			j++
-		}
-		if result := e.tryMatch(point, r); result != nil {
-			results = append(results, result)
-			if !r.Continue() {
-				return results // terminal: stop collecting
-			}
-		}
-	}
-	for ; i < len(listA); i++ {
-		if result := e.tryMatch(point, listA[i]); result != nil {
-			results = append(results, result)
-			if !listA[i].Continue() {
-				return results
-			}
-		}
-	}
-	for ; j < len(listB); j++ {
-		if result := e.tryMatch(point, listB[j]); result != nil {
-			results = append(results, result)
-			if !listB[j].Continue() {
-				return results
-			}
-		}
-	}
-	return results
+// matchContext belongs to one call to Match. The environment is lazy,
+// read-only and never passed to a provider or shared across points.
+type matchContext struct {
+	env map[string]any
+	vm  vm.VM
 }
 
-// tryMatch evaluates a single rule and returns a MatchResult if it matches.
-func (e *Engine) tryMatch(point core.DataPoint, r core.Rule) *MatchResult {
-	if r.Match(point) {
-		targets := r.Targets()
-		if len(targets) == 0 && r.Target() != "" {
-			targets = []string{r.Target()}
-		}
-		return &MatchResult{
-			Rule:      r,
-			Targets:   targets,
-			Transform: r.Transform(),
-		}
+func (c *matchContext) eval(point *core.DataPoint, node exprNode) bool {
+	n, ok := node.(*exprLangNode)
+	if !ok || n.exposesEnv {
+		return node.eval(*point)
 	}
-	return nil
-}
-
-// matchInRules collects matching rules from the given slice until a
-// terminal match (Continue() == false). When all rules are terminal, the
-// slice contains at most one element.
-func (e *Engine) matchInRules(point core.DataPoint, rules []core.Rule) []*MatchResult {
-	var results []*MatchResult
-	for _, r := range rules {
-		if r.Match(point) {
-			targets := r.Targets()
-			if len(targets) == 0 && r.Target() != "" {
-				targets = []string{r.Target()}
-			}
-			results = append(results, &MatchResult{
-				Rule:      r,
-				Targets:   targets,
-				Transform: r.Transform(),
-			})
-			if !r.Continue() {
-				return results
-			}
-		}
+	if n.guard.driver != "" && n.guard.driver != point.Driver || n.guard.tag != "" && n.guard.tag != point.Tag {
+		return false
 	}
-	return results
+	if c.env == nil {
+		c.env = pointEnv(*point)
+	}
+	return n.run(&c.vm, c.env)
 }

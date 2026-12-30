@@ -472,7 +472,7 @@ func TestEngineCommandFlow(t *testing.T) {
 	tr, _ := eng.GetTransport("t1")
 	mt := tr.(*mockTransportWithData)
 
-	mt.cmdCh <- core.WriteCommand{Driver: "d1", Tag: "t1", Value: 42.0}
+	mt.cmdCh <- core.WriteCommand{Driver: "d1", Tag: "t1", Value: 42.0, Type: core.TypeFloat64}
 
 	d, _ := eng.GetDriver("d1")
 	md := d.(*mockDriverWithState)
@@ -538,6 +538,7 @@ func TestEngineDataListenerFlow(t *testing.T) {
 }
 
 func TestEngineReadTagNotFound(t *testing.T) {
+	registerMockTypes()
 	eng := New()
 	ctx := t.Context()
 
@@ -560,6 +561,7 @@ func TestEngineReadTagNotFound(t *testing.T) {
 }
 
 func TestEngineWriteTagNotFound(t *testing.T) {
+	registerMockTypes()
 	eng := New()
 	ctx := t.Context()
 
@@ -773,6 +775,7 @@ func TestEngineReload(t *testing.T) {
 }
 
 func TestEngineEmptyConfig(t *testing.T) {
+	registerMockTypes()
 	eng := New()
 	ctx := t.Context()
 

@@ -9,13 +9,10 @@ import (
 	"github.com/CoreC-Dev/CoreC/log"
 )
 
-// statsCollector groups the engine's observability state: throughput
-// counters (reads/publishes/errors), the uptime anchor, the read/publish/
-// data-age latency histograms, and the per-engine statistic manager.
-// CoreCEngine keeps thin forwarders to this role so the
-// core.StatsProvider,
-// core.LatencyProvider, core.DataAgeProvider, and the optional
-// offline-buffer/flush-drop provider method sets are unchanged.
+var _ core.OfflineBufferStatsProvider = (*CoreCEngine)(nil)
+
+// statsCollector holds per-engine counters, uptime, rate and latency
+// measurements, and the driver metrics registry.
 type statsCollector struct {
 	totalRead    atomic.Uint64
 	totalPublish atomic.Uint64
@@ -120,20 +117,9 @@ func (s *statsCollector) offlineBufferStatus() core.OfflineBufferStatus {
 	return status
 }
 
-// OfflineBufferStats aggregates offline-buffer observability counters across
-// all transport batchers for Prometheus exposure:
-//   - pending: batches currently waiting on disk for replay (gauge).
-//   - drained: total batches successfully replayed since startup (counter).
-//   - pushed:  total batches persisted to the offline buffer since startup (counter).
-//
-// The offline buffer is a single shared instance handed to every batcher
-// in newTransportBatcher, so pending and drained are read once from it;
-// pushed is a genuine per-batcher counter (offlineBufferPushes,
-// incremented in publishWithRetryAndBuffer) and is summed across batchers.
-//
-// The batchers map is snapshotted under RLock and then released before
-// reading the counters, mirroring the Stop() pattern, so counter reads
-// never block management API calls that take the write lock.
+// OfflineBufferStats reads pending and drained once from the shared
+// buffer. Each registered batcher counts its own successful pushes.
+// Only the registry snapshot requires the engine lock.
 func (s *statsCollector) OfflineBufferStats() (pending int, drained, pushed uint64) {
 	s.eng.mu.RLock()
 	batchers := make([]*transportBatcher, 0, len(s.eng.transportMgr.batchers))
@@ -143,13 +129,10 @@ func (s *statsCollector) OfflineBufferStats() (pending int, drained, pushed uint
 	buf := s.eng.transportMgr.offlineBuffer
 	s.eng.mu.RUnlock()
 
-	// pushed is per-batcher: aggregate it.
 	for _, b := range batchers {
 		pushed += b.retry.offlineBufferPushes.Load()
 	}
 
-	// pending and drained are properties of the shared buffer; read them
-	// once to avoid double-counting across batchers.
 	if buf != nil {
 		pending = buf.PendingCount()
 		drained = buf.DrainCount()

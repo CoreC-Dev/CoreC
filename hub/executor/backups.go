@@ -46,6 +46,10 @@ func backupDir() (string, error) {
 	p := configPath
 	mux.Unlock()
 
+	return backupDirAt(p)
+}
+
+func backupDirAt(p string) (string, error) {
 	if p == "" {
 		return "", route.ErrNoConfigPath
 	}
@@ -102,16 +106,8 @@ func saveConfigBackup(path string, data []byte) (string, error) {
 	target := filepath.Join(dir, name)
 	// 0o600: owner read/write only — backups contain the API secret and
 	// driver/transport credentials.
-	if err := os.WriteFile(target, data, 0o600); err != nil {
+	if err := replaceConfigFile(target, string(data)); err != nil {
 		return "", fmt.Errorf("failed to write config backup %s: %w", name, err)
-	}
-	// os.WriteFile only applies perm on file creation and the umask may
-	// clear owner bits; chmod explicitly so the backup is never more open
-	// than 0o600. Non-fatal on failure: the file was created with at most
-	// 0o600 already.
-	if err := os.Chmod(target, 0o600); err != nil {
-		slog.Warn("config backup created but failed to tighten file permissions",
-			"path", target, "error", err)
 	}
 	slog.Info("config backup created", "name", name, "size", len(data))
 
@@ -161,31 +157,16 @@ func pruneConfigBackups(dir string) {
 // A missing file is a silent no-op (first persist — nothing to back up);
 // any other failure only logs a warning: a failed snapshot must never block
 // an otherwise valid reload.
-func snapshotExistingConfig(path string) {
-	info, err := os.Stat(path)
+func snapshotExistingConfig(path string) (status, name string) {
+	name, err := snapshotConfig(path)
+	if err == route.ErrConfigFileMissing {
+		return "not-needed", ""
+	}
 	if err != nil {
-		if os.IsNotExist(err) {
-			return
-		}
-		slog.Warn("config backup skipped: cannot access active config file",
-			"path", path, "error", err)
-		return
+		slog.Warn("config backup failed; reload proceeds without a new snapshot", "error", err)
+		return "failed", ""
 	}
-	if !info.Mode().IsRegular() {
-		slog.Warn("config backup skipped: active config path is not a regular file",
-			"path", path)
-		return
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		slog.Warn("config backup skipped: cannot read active config file",
-			"path", path, "error", err)
-		return
-	}
-	if _, err := saveConfigBackup(path, data); err != nil {
-		slog.Warn("config backup failed; reload proceeds without a new snapshot",
-			"error", err)
-	}
+	return "created", name
 }
 
 // ListConfigBackups returns metadata for the retained config backups, newest
@@ -238,10 +219,16 @@ func ListConfigBackups() ([]route.ConfigBackupInfo, error) {
 // this can never read outside the backup directory. Unknown-but-well-formed
 // names yield route.ErrBackupNotFound.
 func GetConfigBackup(name string) (string, error) {
+	mux.Lock()
+	defer mux.Unlock()
+	return getConfigBackupLocked(name)
+}
+
+func getConfigBackupLocked(name string) (string, error) {
 	if _, ok := parseBackupName(name); !ok {
 		return "", fmt.Errorf("%w: %q", route.ErrInvalidBackupName, name)
 	}
-	dir, err := backupDir()
+	dir, err := backupDirAt(configPath)
 	if err != nil {
 		return "", err
 	}
@@ -261,9 +248,11 @@ func GetConfigBackup(name string) (string, error) {
 // does not exist on disk yet (there is nothing to snapshot).
 func CreateConfigBackup() (string, error) {
 	mux.Lock()
-	p := configPath
-	mux.Unlock()
+	defer mux.Unlock()
+	return snapshotConfig(configPath)
+}
 
+func snapshotConfig(p string) (string, error) {
 	if p == "" {
 		return "", route.ErrNoConfigPath
 	}
@@ -284,25 +273,44 @@ func CreateConfigBackup() (string, error) {
 	return saveConfigBackup(p, data)
 }
 
-// RestoreConfigBackup restores the named backup through the full reload
-// chain: the backup content is handed to Reload as an inline payload, so it
-// goes through the exact same parse → validate → ApplyConfig → persist
-// pipeline as a dashboard PUT /configs — a backup is never blindly copied
-// over the active file.
-//
-// The backup content is pre-validated first so a backup that no longer
-// passes validation fails with route.ErrBackupInvalid before anything is
-// applied, leaving the current configuration and on-disk file untouched.
-// On success the restored content is persisted to the active config file
-// (and, like every payload reload, the replaced on-disk state is snapshotted
-// first — so a restore can itself be rolled back).
+// RestoreConfigBackup validates the named backup against the active path
+// and engine before applying it. The previous file is snapshotted before
+// attempting persistence. REST callers also receive the outcome of each step.
 func RestoreConfigBackup(name string) error {
-	content, err := GetConfigBackup(name)
+	_, err := (transactions{}).Restore(name, "", nil)
+	return err
+}
+
+func (transactions) Restore(name, remote string, condition route.IfMatch) (route.ConfigReceipt, error) {
+	return restoreConfigBackup(name, remote, condition, nil)
+}
+
+// RestoreReviewed checks both versions before validating or applying the file.
+func (transactions) RestoreReviewed(name, remote string, condition route.IfMatch, digest string) (route.ConfigReceipt, error) {
+	return restoreConfigBackup(name, remote, condition, &digest)
+}
+
+func restoreConfigBackup(name, remote string, condition route.IfMatch, digest *string) (route.ConfigReceipt, error) {
+	mux.Lock()
+	defer mux.Unlock()
+	if !condition.Matches(lastReceipt.ETag) {
+		return route.ConfigReceipt{}, route.ErrConfigChanged
+	}
+	content, err := getConfigBackupLocked(name)
 	if err != nil {
-		return err
+		return route.ConfigReceipt{}, err
 	}
-	if _, verr := Validate(content); verr != nil {
-		return fmt.Errorf("%w: %w", route.ErrBackupInvalid, verr)
+	// The filesystem can change independently of mux. Check the very same
+	// string passed to validation and commit, never a separate file read.
+	if digest != nil && route.BackupSHA256(content) != *digest {
+		return route.ConfigReceipt{}, route.ErrBackupChanged
 	}
-	return Reload("", content)
+	cfg, err := validatePayloadLocked(content)
+	if err != nil {
+		return route.ConfigReceipt{}, fmt.Errorf("%w: %w", route.ErrBackupInvalid, err)
+	}
+	if err := commitLocked(cfg, newSource(content), configPath, remote, []string{"restore:" + name}, true); err != nil {
+		return route.ConfigReceipt{}, err
+	}
+	return lastReceipt, nil
 }

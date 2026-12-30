@@ -11,11 +11,7 @@ import (
 // enable/disable control, without modifying the underlying rule's logic.
 type ruleWrapper struct {
 	core.Rule
-	// seq is the rule's position in the engine's build order (the
-	// priority-sorted rule list). sort.SliceStable keeps configuration
-	// order within equal priorities, so seq is exactly the configuration
-	// order among same-priority rules; the matcher exposes it as the
-	// same-priority tie-break.
+	// seq is the position after the stable priority sort.
 	seq       int
 	disabled  atomic.Bool
 	hitCount  atomic.Uint64
@@ -57,10 +53,19 @@ func (r *ruleWrapper) Unwrap() core.Rule {
 }
 
 func (r *ruleWrapper) Match(point core.DataPoint) bool {
+	return r.match(&point, nil)
+}
+
+func (r *ruleWrapper) match(point *core.DataPoint, ctx *matchContext) bool {
 	if r.IsDisabled() {
 		return false
 	}
-	ok := r.Rule.Match(point)
+	var ok bool
+	if s, simple := r.Rule.(*simpleRule); simple && ctx != nil {
+		ok = s.expr == nil || ctx.eval(point, s.expr)
+	} else {
+		ok = r.Rule.Match(*point)
+	}
 	if ok {
 		r.hitCount.Add(1)
 		r.hitAt.Store(time.Now())
@@ -71,11 +76,7 @@ func (r *ruleWrapper) Match(point core.DataPoint) bool {
 	return ok
 }
 
-// RecordMiss updates the miss statistics without evaluating the match
-// expression. Used by the engine's driver-index optimization: when a
-// data point arrives from driver X, rules scoped to driver Y≠X are
-// guaranteed to miss, so the engine skips their full expression
-// evaluation and records the miss directly.
+// RecordMiss updates the miss statistics without evaluating the expression.
 func (r *ruleWrapper) RecordMiss() {
 	if r.IsDisabled() {
 		return

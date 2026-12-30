@@ -5,11 +5,7 @@ description: CoreC 配置文件完整带注释示例，涵盖全局、驱动、�
 
 # 完整示例
 
-本页给出一份可直接使用的 CoreC 配置文件，每个段落附带注释说明。可将其作为 `config.yaml` 启动核心：
-
-```bash
-./corec -c config.yaml
-```
+首次使用请先按[快速上手](../guide/quickstart.md)在本机验证空实例与模拟点。本页展示各配置段的组合方式；接入前请逐项核对设备地址、凭据、规则和外发目标。
 
 ::: tip
 完整文件见仓库根目录 [`config.example.yaml`](https://github.com/CoreC-Dev/CoreC/blob/main/config.example.yaml)。本页在其基础上补充了逐段讲解。
@@ -38,12 +34,7 @@ CoreC 配置采用 YAML，顶层段如下：
 配置里出现 CoreC 不认识的键（拼错的字段名、上一版本遗留的旧字段、手工编辑时打错的 `lstin` / `workerz` / `protct` 之类），**会让加载失败**，不会被静默忽略：
 
 ```
-failed to parse config: unknown key "lstin" -- [3:5] unknown field "lstin"
-   1 | global:
-   2 |   api:
->  3 |     lstin: 0.0.0.0:9091
-         ^
-check the field name against config.example.yaml)
+failed to parse config: unknown key "lstin" -- [3:5] unknown field "lstin" (check the field name against config.example.yaml)
 ```
 :::
 
@@ -336,14 +327,16 @@ CoreC 支持以**空配置或仅含 `global.api` 的最小配置**启动——�
 global:
   log-level: info
   api:
-    listen: 0.0.0.0:9090
+    listen: 127.0.0.1:9090
     secret: ${COREC_API_SECRET}    # ≥8 字符
 ```
 
-启动：
+仅在本机试用（Bash、OpenSSL）：
 
 ```bash
-COREC_API_SECRET=change-me-please ./corec -c config.example.yaml
+COREC_API_SECRET=$(openssl rand -hex 32) && export COREC_API_SECRET &&
+  ./corec -check -c config.example.yaml &&
+  ./corec -c config.example.yaml
 ```
 
 ### 启动告警
@@ -361,7 +354,7 @@ WARN no transport configured — running in idle mode; add a northbound transpor
 
 ### 经 Dashboard 配置
 
-启动后打开 Dashboard 并连接到该实例的 API（`http://<host>:9090`，使用 `api.secret` 认证）。随后可通过：
+启动后打开本机 Dashboard 并连接到该实例的 API（`http://127.0.0.1:9090`，使用 `api.secret` 认证）。随后可通过：
 
 - **配置中心**：编辑完整 YAML 并 `PUT /configs` 热重载；
 - **驱动 / 传输 / 规则向导**：逐个添加实体，向导合并后本地校验；无数据源/无传输仅产生非阻塞告警（idle），名称/类型/target 引用仍硬校验。

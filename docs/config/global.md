@@ -178,16 +178,18 @@ wscat -c "ws://localhost:9090/tags/stream?token=corec-secret-token"
 
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `engine.data-bus-size` | int | 否 | `8192` | 内部数据通道缓冲容量，越大越抗突发但耗内存 |
+| `engine.data-bus-size` | int | 否 | `8192` | 普通通道的初始容量（点数） |
+| `engine.priority-reserve` | int | 否 | `0` | 从普通通道转给快通道的点数，不增加总容量，不得超过普通通道初始容量的一半 |
+| `engine.spread-reads` | bool | 否 | `false` | 明确允许在启动时错开独立快采任务的首拍 |
 | `engine.workers` | int | 否 | `NumCPU` | 规则管道处理协程数，`0` 表示按 CPU 核数 |
 | `engine.shutdown-timeout` | duration | 否 | `30s` | 优雅关停时等待驱动/传输停止的最大时长 |
 | `engine.error-throttle-window` | duration | 否 | `10s` | 调度器重复错误/超限日志的抑制时间窗 |
 | `engine.default-tag-interval` | duration | 否 | `1s` | 未显式设置 `interval` 的标签的回退采集周期 |
 | `engine.on-bad-quality` | string | 否 | `publish` | 坏质量数据处理策略，取值见下文 |
 | `engine.stale-threshold` | duration | 否 | `0`（禁用） | 数据陈旧判定阈值，超过此时长未更新的缓存值标记为 `is_stale` |
-| `engine.write-retry-count` | int | 否 | `3` | 写入指令失败重试次数，重试耗尽后进入死信队列 |
-| `engine.command-concurrency` | int | 否 | `16` | 写入指令最大并行数，超限施加背压并溢入死信队列；设 `1` 恢复串行 |
-| `engine.write-min-interval` | duration | 否 | `""`（不限速） | 同一驱动两次被接受写入的最小间隔。窗口内的写入**拒绝而非排队**：API 返回 `429`（响应头 `Retry-After`）；命令通道先等待剩余窗口重试，pacing 重试耗尽后带原因进死信队列。仅被接受的写入推进时间窗 |
+| `engine.write-retry-count` | int | 否 | `3` | 传输命令通道的失败重试次数，不适用于 HTTP 写入 |
+| `engine.command-concurrency` | int | 否 | `16` | 传输命令通道的最大并行数，超限施加背压；设 `1` 串行处理 |
+| `engine.write-min-interval` | duration | 否 | `""`（不限速） | 按驱动限制被接受的写入间隔。单写限速返回 `429`，批写逐项报告；传输命令通道会做有界等待，耗尽后进入死信队列 |
 | `engine.write-audit-path` | string | 否 | `""`（仅内存） | 写审计轨迹**落盘持久化**：追加式 JSONL，重启回放进内存环形（`GET /write/history` 立即有历史）。文件超过 5MiB 轮转为 `<path>.old`，磁盘占用上限约 2×5MiB |
 | `engine.high-priority-workers` | int | 否 | `2` | 快间隔标签（`interval` ≤ 1s）专用处理协程数，与批量读取协程隔离 |
 | `engine.alert-active-window` | duration | 否 | `15m` | 告警活动窗口——告警静默满该时长后自动清除（移入历史）。确认（ack）不会清除告警，只有静默会；详见 [告警 API](../api/alerts.md) |
@@ -208,7 +210,7 @@ global:
     stale-threshold: 30s
     write-retry-count: 3
     # command-concurrency: 16
-    # write-min-interval: 200ms      # per-device write spacing; paced writes are refused (429), never queued
+    # write-min-interval: 200ms      # per-driver write spacing
     # write-audit-path: ./data/write-audit.jsonl  # durable write audit trail (survives restarts)
     # high-priority-workers: 2
 ```
@@ -264,7 +266,9 @@ global:
 
 ### write-retry-count
 
-写入指令（`POST /write`）失败后的重试次数。采用指数退避（100ms × 2^n，上限 2s）。重试全部耗尽后，失败的指令进入死信队列，可通过 `GET /write/failed` 查询。未设置或设为 `0` 时使用默认值 3。总尝试次数为 `write-retry-count + 1`。
+仅适用于经传输命令通道（如 MQTT `command-topic`）到达的反向指令。未设置或为 `0` 时使用默认值 3。临时失败指数退避（100ms × 2^n，上限 2s），通常最多尝试 `write-retry-count + 1` 次。永久性错误不消耗剩余重试；永久失败和重试耗尽均进入死信队列。`GET /write/failed` 返回当前配置 `command_retry_count` 与每条记录的实际 `attempts`。入站丢弃和移除传输时尚未派发的命令为 0 次。
+
+`POST /write` 和 `POST /write/batch` 每条只同步尝试一次，失败不自动重试、不转入死信。超时或断线不能判定为未执行，请用 `request_id` 核对 `GET /write/history` 和设备状态后再决定是否提交新命令。
 
 ```yaml
 global:
@@ -274,13 +278,21 @@ global:
 
 ### command-concurrency
 
-写入指令（`POST /write`、MQTT command topic）的最大并行执行数。超出此限额的指令施加背压（传输的 command channel 填满后溢入死信队列）。未设置或设为 `0` 时使用默认值 16。设为 `1` 可恢复完全串行行为。
+传输命令通道的最大并行执行数，不限制 HTTP 单写或批写。超出此限额时施加背压；MQTT 命令通道填满后的入站丢弃可通过 `GET /write/failed?source=ingress` 查看。未设置或设为 `0` 时使用默认值 16，设为 `1` 时串行处理反向指令。
 
 ```yaml
 global:
   engine:
     command-concurrency: 32
 ```
+
+### 错相与优先级容量
+
+`spread-reads: true` 只适用于允许首拍延后的独立设备。引擎按同周期任务的点数分配一次性延迟，延迟小于一个采集周期且不超过 100 ms，后续采集间隔不变。具有派生点的配置、同一主机的连接、多周期、显式分组、门控、心跳、单点超时、驱动最小间隔以及热更新的标签文件不参与。运行中新增或替换的驱动不重新分配其他任务的相位。需要跨设备对时、共享总线或严格首拍期限时保持关闭；不同主机名仍可能指向同一设备。
+
+快通道原始容量为普通通道初始容量的四分之一，最少 64 点、最多 1024 点。`priority-reserve` 只在两个队列之间转移容量。例如普通通道初始容量 8192，转移 2048 后，普通通道可容纳 6144 点、快通道 3072 点。普通通道抗突发能力会相应降低。先核对两个通道的丢弃计数、采集时延和下游确认；持续过载不能靠重分配解决。两个选项都需要重启进程才生效。恢复默认策略时将它们分别设回 `false`、`0` 再重启。
+
+当两个选项同时启用、快通道拥挤时，参与错相的任务可在读完后短暂延后整组入队。等待预算不超过一个周期的五分之一和 20 ms，且仅使用本周期前九成内的剩余时间。定时器不重置；预算耗尽后仍按普通入队策略处理，不能保证零丢弃。要求读完立即入队时，不要同时启用这两个选项。
 
 ### high-priority-workers
 
@@ -294,10 +306,10 @@ global:
 
 ### write-min-interval
 
-同一设备两次写入指令的最小间隔。设置该值后，落在窗口内的写入**被拒绝，不排队**：
+同一驱动两次被接受写入的最小间隔。窗口内的写入不会立即送达驱动：
 
-- API 写入（`POST /write`、`POST /write/batch`）返回 `429` 并带 `Retry-After`，调用方应退避后重试；
-- MQTT 命令通道的写入立即进入死信队列（`GET /write/failed` 可见原因）。该端点**只读**：`POST /write/failed` 返回 `405 Method Not Allowed`，CoreC 不提供死信重放接口。要重放一条被限速拒绝的控制指令，由调用方读取条目后重新 `POST /write`——重启时死信队列会从磁盘回放（`dead-letter-path`），但那是**恢复队列内容**，不是**重新执行写入**。
+- `POST /write` 返回 `429` 并带 `Retry-After`；`POST /write/batch` 在对应项返回失败，整批按成功条数返回 `200` 或 `422`。两者均不自动重试。
+- 传输命令通道对限速单独做有界等待，不消耗常规重试次数；等待耗尽后进入死信队列。`GET /write/failed` 只读；从 `dead-letter-path` 回放只恢复记录，不重新执行命令。人工重发属于新写入，不会移除原条目。
 
 未设置或设为 `0` 时不限速；时间窗按**驱动名**（即设备）独立计算——只有被接受的写入才推进该设备的时间窗，失败写入不占用下一次机会。
 

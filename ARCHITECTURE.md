@@ -54,6 +54,14 @@ Layer 4 (入口层):    cmd/corec（wiring 点，装配一切）
 
 **跨域禁止**：`driver/modbus` 不可依赖 `driver/opcua` 或 `driver/s7`；`transport/mqtt` 不可依赖 `transport/httppush`。
 
+## Go 接口兼容
+
+导出接口有可直接替换的入口时，先用 Go 的 `Deprecated:` 标明迁移路径，保留原签名、行为和兼容测试。移除必须经过至少一个带弃用提示的正式发布，并在明确允许破坏兼容的发布中列出迁移方法。仓内无调用不是移除依据。
+
+- `common/util.ReconnectLoopWithBreaker` 可迁移到 `ReconnectLoopWithBreakerCounted`，无需计数时末参数传 `nil`；`route.ReCreateServer` 可迁移到 `ReCreateServerWithError` 并处理启动错误。
+- `executor.RawConfigYAML` 是不含版本的明文读取；`log.SubscribeWithBuffer` 支持显式缓冲大小。两者仍是支持的公开能力。
+- 新能力通过可选角色暴露，例如 `core.PointSnapshotProvider`。不具备角色的 `core.Engine` 实现仍可提供原有服务。
+
 ## 插件注册机制
 
 ```

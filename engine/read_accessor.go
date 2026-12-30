@@ -56,6 +56,10 @@ func (a *readAccessor) LatestValues(driver string) map[string]core.DataPoint {
 	return a.eng.processing.cache.GetByDriver(driver)
 }
 
+func (a *readAccessor) LatestPoints(driver string) []core.DataPoint {
+	return a.eng.processing.cache.latestPoints(driver)
+}
+
 // StaleThreshold returns the configured staleness threshold for cached
 // values (0 if disabled).
 func (a *readAccessor) StaleThreshold() time.Duration {
@@ -89,6 +93,14 @@ func (e *CoreCEngine) ReadTag(ctx context.Context, driver, tag string) (*core.Ta
 
 func (e *CoreCEngine) LatestValues(driver string) map[string]core.DataPoint {
 	return e.reads.LatestValues(driver)
+}
+
+func (e *CoreCEngine) LatestPoints(driver string) []core.DataPoint {
+	return e.reads.LatestPoints(driver)
+}
+
+func (e *CoreCEngine) LatestTagPoints(driver, tag string) []core.DataPoint {
+	return e.processing.cache.latestTagPoints(driver, tag)
 }
 
 func (e *CoreCEngine) StaleThreshold() time.Duration {

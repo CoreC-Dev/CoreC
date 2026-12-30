@@ -8,6 +8,27 @@ import (
 	"github.com/CoreC-Dev/CoreC/core"
 )
 
+func TestMatchPreflightAndPreviewAgree(t *testing.T) {
+	point := core.DataPoint{Driver: "plc", Tag: "ALL", Value: uint16(5)}
+	for _, match := range []string{`ALL && driver == "plc"`, `tag == 'ALL' || drvier == 'plc'`} {
+		if _, err := PreviewMatch(match, point); err == nil {
+			t.Errorf("preview allowed undefined identifier in %q", match)
+		}
+		if err := NewEngine().SetRules([]core.RuleConfig{{Name: "test", Match: match, Action: "drop"}}); err == nil {
+			t.Errorf("install allowed undefined identifier in %q", match)
+		}
+	}
+	for _, match := range []string{` all `, `tag == 'ALL'`, `value > 4`, `driver == "plc" && value in 1..10`} {
+		if yes, err := PreviewMatch(match, point); !yes || err != nil {
+			t.Errorf("preview %q: got %t, %v", match, yes, err)
+		}
+		engine := NewEngine()
+		if err := engine.SetRules([]core.RuleConfig{{Name: "test", Match: match, Action: "drop"}}); err != nil || len(engine.Match(point)) != 1 {
+			t.Errorf("install %q: missing match, err=%v", match, err)
+		}
+	}
+}
+
 // TestEvalErrorsCountedInRuleStat pins eval-error visibility:
 // a match expression whose type does not
 // fit the point (value > 90 against a string value) must not evaluate

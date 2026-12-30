@@ -8,7 +8,7 @@ import (
 )
 
 // DataBus is the internal data channel that connects drivers to the processing pipeline.
-// It uses Go channels for high-performance, lock-free data flow.
+// A shared lock synchronizes nonblocking sends with shutdown.
 //
 // DataBus supports two priority tiers: a main channel for
 // normal-priority data and a dedicated high-priority channel for fast-interval
@@ -48,57 +48,49 @@ type subscriber struct {
 // The high-priority channel uses a smaller buffer (1/4 of the main, capped
 // at 1024).
 func NewDataBus(bufferSize int) *DataBus {
+	return newPartitionedBus(bufferSize, 0)
+}
+
+// reserve is validated before allocation. The combined point budget and
+// independent drop counters do not depend on how slots are partitioned.
+func newPartitionedBus(bufferSize, reserve int) *DataBus {
 	if bufferSize <= 0 {
 		bufferSize = 4096
 	}
 	highPriSize := max(min(bufferSize/4, 1024), 64)
 	return &DataBus{
-		ch:        make(chan core.DataPoint, bufferSize),
-		highPriCh: make(chan core.DataPoint, highPriSize),
+		ch:        make(chan core.DataPoint, bufferSize-reserve),
+		highPriCh: make(chan core.DataPoint, highPriSize+reserve),
 	}
 }
 
-// Push sends a DataPoint into the bus.
-// It is safe to call Push concurrently with Close; a Push that
-// races with Close is silently dropped instead of panicking.
+// Push sends a point without waiting for buffer space. Close takes the
+// exclusive lock, so it cannot close a channel between admission and send.
 func (b *DataBus) Push(point core.DataPoint) {
+	b.push(b.ch, &b.pushDropped, point)
+}
+
+func (b *DataBus) push(ch chan core.DataPoint, dropped *atomic.Int64, point core.DataPoint) {
 	b.mu.RLock()
+	defer b.mu.RUnlock()
 	if b.closed {
-		b.mu.RUnlock()
 		return
 	}
-	b.mu.RUnlock()
-
-	defer func() {
-		if r := recover(); r != nil {
-			// The only expected panic is "send on closed channel" from a race
-			// between Push and Close. Any other panic indicates a real bug and
-			// should not be silently swallowed.
-			b.mu.RLock()
-			closed := b.closed
-			b.mu.RUnlock()
-			if !closed {
-				panic(r) // re-panic for unexpected panics
-			}
-		}
-	}()
 	select {
-	case b.ch <- point:
+	case ch <- point:
+		return
 	default:
-		// Bus is full, drop oldest to make room for newest
-		select {
-		case <-b.ch:
-			b.pushDropped.Add(1)
-		default:
-		}
-		// Try again non-blocking; if still full (another goroutine filled
-		// the slot between drain and send), drop the new point rather
-		// than blocking forever.
-		select {
-		case b.ch <- point:
-		default:
-			b.pushDropped.Add(1)
-		}
+	}
+	select {
+	case <-ch:
+		dropped.Add(1)
+	default:
+	}
+	// Another producer can take the freed slot before the retry.
+	select {
+	case ch <- point:
+	default:
+		dropped.Add(1)
 	}
 }
 
@@ -106,43 +98,9 @@ func (b *DataBus) Channel() <-chan core.DataPoint {
 	return b.ch
 }
 
-// PushHighPriority sends a DataPoint into the high-priority channel with
-// the same drop-oldest semantics as Push; if the second enqueue attempt
-// still fails under extreme concurrency, the new point is dropped and
-// counted in highPriPushDropped. Safe to call concurrently with Close
-// (closed check + recover).
+// PushHighPriority uses the same drop-oldest policy with a separate counter.
 func (b *DataBus) PushHighPriority(point core.DataPoint) {
-	b.mu.RLock()
-	if b.closed {
-		b.mu.RUnlock()
-		return
-	}
-	b.mu.RUnlock()
-
-	defer func() {
-		if r := recover(); r != nil {
-			b.mu.RLock()
-			closed := b.closed
-			b.mu.RUnlock()
-			if !closed {
-				panic(r)
-			}
-		}
-	}()
-	select {
-	case b.highPriCh <- point:
-	default:
-		select {
-		case <-b.highPriCh:
-			b.highPriPushDropped.Add(1)
-		default:
-		}
-		select {
-		case b.highPriCh <- point:
-		default:
-			b.highPriPushDropped.Add(1)
-		}
-	}
+	b.push(b.highPriCh, &b.highPriPushDropped, point)
 }
 
 func (b *DataBus) HighPriorityChannel() <-chan core.DataPoint {
@@ -164,6 +122,11 @@ func (b *DataBus) SubscribeWithBuffer(filter string, size int) (events <-chan co
 	}
 	ch := make(chan core.DataPoint, size)
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		close(ch)
+		return ch, func() {}
+	}
 	b.subscribers = append(b.subscribers, subscriber{filter: filter, ch: ch})
 	b.subCount.Add(1)
 	b.mu.Unlock()

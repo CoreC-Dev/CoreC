@@ -11,6 +11,9 @@ import (
 
 func decodeS7Buffer(buf []byte, addr s7Address, dt core.DataType, h *gos7.Helper) (any, error) {
 	if addr.isBit {
+		if len(buf) == 0 || dt != core.TypeBool {
+			return nil, fmt.Errorf("s7: bit address requires bool and one byte")
+		}
 		return h.GetBoolAt(buf[0], addr.bit), nil
 	}
 
@@ -66,6 +69,12 @@ func decodeS7TypedValue(buf []byte, addr s7Address, dt core.DataType, h *gos7.He
 	case core.TypeFloat64:
 		return h.GetLRealAt(buf, 0), nil
 	case core.TypeString:
+		if len(buf) < 2 {
+			return nil, fmt.Errorf("s7: buffer too small for string header")
+		}
+		if buf[1] > buf[0] || int(buf[1]) > len(buf)-2 {
+			return nil, fmt.Errorf("s7: invalid string length %d in %d bytes", buf[1], len(buf))
+		}
 		return h.GetStringAt(buf, 0), nil
 	default:
 		// Unsupported types (int64, uint64, bytes, and any unknown type) must
@@ -84,10 +93,17 @@ func encodeS7Value(v any, addr s7Address, dt core.DataType, h *gos7.Helper) ([]b
 	if requiredSize > 0 && addr.size < requiredSize {
 		return nil, fmt.Errorf("s7: address buffer too small for write type %s: have %d bytes, need %d", dt, addr.size, requiredSize)
 	}
+	if addr.isBit && dt != core.TypeBool {
+		return nil, fmt.Errorf("s7: bit address requires bool")
+	}
 	buf := make([]byte, addr.size)
 	switch dt {
 	case core.TypeBool:
-		if b, ok := v.(bool); ok && b {
+		b, ok := v.(bool)
+		if !ok {
+			return nil, fmt.Errorf("s7: expected bool value")
+		}
+		if b {
 			buf[0] = 1
 		}
 	case core.TypeUint8, core.TypeInt8:
@@ -106,6 +122,9 @@ func encodeS7Value(v any, addr s7Address, dt core.DataType, h *gos7.Helper) ([]b
 		b, ok := v.([]byte)
 		if !ok {
 			return nil, fmt.Errorf("s7: bytes write requires []byte value, got %T", v)
+		}
+		if len(b) != len(buf) {
+			return nil, fmt.Errorf("s7: bytes value must contain exactly %d bytes", len(buf))
 		}
 		copy(buf, b)
 	case core.TypeString:

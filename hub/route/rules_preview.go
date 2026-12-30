@@ -1,7 +1,6 @@
 package route
 
 import (
-	"encoding/json"
 	"log/slog"
 	"net/http"
 
@@ -16,7 +15,7 @@ type previewRuleRequest struct {
 	// "tag == 'temperature' && value > 95".
 	Match string `json:"match"`
 	// Point is the sample data point to evaluate the expression against.
-	Point core.DataPoint `json:"point"`
+	Point previewPoint `json:"point"`
 }
 
 // previewRule trial-runs a match expression against a sample data point
@@ -24,7 +23,7 @@ type previewRuleRequest struct {
 // scratch rule engine — the active rule set is never touched.
 func previewRule(w http.ResponseWriter, r *http.Request) {
 	var req previewRuleRequest
-	if err := json.NewDecoder(limitedBody(r).Body).Decode(&req); err != nil {
+	if err := decodePreview(r, &req.Match, "point", &req.Point); err != nil {
 		slog.Info("rule preview rejected",
 			"method", r.Method,
 			"path", r.URL.Path,
@@ -49,7 +48,7 @@ func previewRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	matched, err := previewer.PreviewRule(req.Match, req.Point)
+	matched, err := previewer.PreviewRule(req.Match, core.DataPoint(req.Point))
 	if err != nil {
 		// Compile/eval errors are returned verbatim with 400 (not masked
 		// as 500): they are the answer the caller asked for, and the

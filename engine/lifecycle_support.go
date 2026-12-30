@@ -44,9 +44,9 @@ type lifecycleSupport struct {
 
 // startScheduler creates the data bus and scheduler, then starts the
 // scheduler goroutine.
-func (l *lifecycleSupport) startScheduler() error {
+func (l *lifecycleSupport) startScheduler(reserve int) error {
 	l.eng.mu.Lock()
-	l.eng.processing.dataBus = NewDataBus(l.eng.processing.dataBusSize)
+	l.eng.processing.dataBus = newPartitionedBus(l.eng.processing.dataBusSize, reserve)
 	l.scheduler = NewScheduler(l.readFromDriver, l.onDriverData, l.errorThrottleWin)
 	l.eng.mu.Unlock()
 
@@ -178,6 +178,9 @@ func (l *lifecycleSupport) readFromDriver(ctx context.Context, driver string, ta
 	if !ok {
 		return nil, fmt.Errorf("driver not found: %s", driver)
 	}
+	if err := readBudgetError(ctx, "before driver I/O"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	values, err := d.Read(ctx, tags)
 	// Observe read latency in both the global aggregate histogram and
@@ -198,7 +201,7 @@ func (l *lifecycleSupport) onDriverData(driver string, values []core.TagValue, p
 	// DriverConfig and TagConfig have no Device field, so DataPoint.Device
 	// is left empty here.
 	l.eng.mu.RLock()
-	groups := l.eng.driverReg.tagGroups[driver]
+	tags := l.eng.driverReg.tagIndexes[driver]
 	l.eng.mu.RUnlock()
 
 	// Route to the high-priority channel when the task's priority is > 0
@@ -213,14 +216,14 @@ func (l *lifecycleSupport) onDriverData(driver string, values []core.TagValue, p
 	// absent.
 	if plan != nil {
 		for _, tag := range plan.suppressed {
-			last, ok := l.eng.processing.cache.Get(driver, tag)
+			last, ok := plan.lastReported(l.eng.processing.cache, driver, tag)
 			if !ok {
 				continue
 			}
 			v := core.TagValue{
 				Tag:       tag,
-				Value:     last.Value,
-				Type:      last.Type,
+				Value:     last.value,
+				Type:      last.typ,
 				Quality:   core.QualityUncertain,
 				Timestamp: time.Now(),
 			}
@@ -233,9 +236,7 @@ func (l *lifecycleSupport) onDriverData(driver string, values []core.TagValue, p
 				Quality:   v.Quality,
 				Timestamp: v.Timestamp,
 			}
-			if groups != nil {
-				point.Group = groups[v.Tag]
-			}
+			point.Group = tags.group(v.Tag)
 			if highPriority {
 				l.eng.processing.dataBus.PushHighPriority(point)
 			} else {
@@ -244,9 +245,8 @@ func (l *lifecycleSupport) onDriverData(driver string, values []core.TagValue, p
 		}
 	}
 
+	l.eng.stats.recordRead(len(values))
 	for _, v := range values {
-		l.eng.stats.recordRead(1)
-
 		point := core.DataPoint{
 			Driver:    driver,
 			Tag:       v.Tag,
@@ -255,9 +255,7 @@ func (l *lifecycleSupport) onDriverData(driver string, values []core.TagValue, p
 			Quality:   v.Quality,
 			Timestamp: v.Timestamp,
 		}
-		if groups != nil {
-			point.Group = groups[v.Tag]
-		}
+		point.Group = tags.group(v.Tag)
 
 		if highPriority {
 			l.eng.processing.dataBus.PushHighPriority(point)

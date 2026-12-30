@@ -61,6 +61,8 @@ type apiProjection struct {
 
 type engineProjection struct {
 	DataBusSize        int    `json:"data_bus_size,omitempty"`
+	SpreadReads        bool   `json:"spread_reads,omitempty"`
+	PriorityReserve    int    `json:"priority_reserve,omitempty"`
 	Workers            int    `json:"workers,omitempty"`
 	DefaultTagInterval string `json:"default_tag_interval,omitempty"`
 	StaleThreshold     string `json:"stale_threshold,omitempty"`
@@ -223,6 +225,8 @@ func projectGlobal(cfg *core.Config, redacted *[]string) *globalProjection {
 		},
 		Engine: engineProjection{
 			DataBusSize:        cfg.Global.Engine.DataBusSize,
+			SpreadReads:        cfg.Global.Engine.SpreadReads,
+			PriorityReserve:    cfg.Global.Engine.PriorityReserve,
 			Workers:            cfg.Global.Engine.Workers,
 			DefaultTagInterval: cfg.Global.Engine.DefaultTagInterval,
 			StaleThreshold:     cfg.Global.Engine.StaleThreshold,

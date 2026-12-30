@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
 	"net/url"
 	"strconv"
 )
@@ -34,7 +35,7 @@ func previewToolDefs() []toolDef {
 		},
 		{
 			name:        "preview_rules_batch",
-			description: "Evaluate one match expression against 1–20 sample points in an isolated engine (POST /rules/preview/batch), optionally comparing each result with expected. Returns per-case matched/ok/error and compile_error; mismatches and expression errors are results, not failed calls. Does not change active rules, publish data or execute actions.",
+			description: "Evaluate one complete expression on isolated samples without running actions. A compile_error means no cases ran. A row error is not a mismatch. Without expected, matched is an observation, not a passed assertion. Check the tool error channel for a failed request.",
 			schema: obj(map[string]any{
 				"match": map[string]any{"type": "string", "minLength": 1, "description": "match expression to evaluate"},
 				"cases": map[string]any{
@@ -54,14 +55,8 @@ func (s *server) callPreview(name string, args map[string]any) (string, bool) {
 	case "get_tags_catalog":
 		q := url.Values{}
 		for _, key := range []string{"driver", "cursor"} {
-			if value, exists := args[key]; exists {
-				text, ok := value.(string)
-				if !ok {
-					return "get_tags_catalog requires " + key + " to be a string", true
-				}
-				if text != "" {
-					q.Set(key, text)
-				}
+			if text := argStr(args, key); text != "" {
+				q.Set(key, text)
 			}
 		}
 		if value, exists := args["limit"]; exists {
@@ -73,31 +68,44 @@ func (s *server) callPreview(name string, args map[string]any) (string, bool) {
 		}
 		return s.get("/tags/catalog" + withQuery(q))
 	case "preview_rules_batch":
-		match, ok := args["match"].(string)
-		if !ok || match == "" {
-			return "preview_rules_batch requires a non-empty match", true
-		}
 		cases, ok := args["cases"].([]any)
 		if !ok || len(cases) == 0 || len(cases) > 20 {
 			return "preview_rules_batch requires cases to contain 1 to 20 samples", true
 		}
 		for i, value := range cases {
-			c, ok := value.(map[string]any)
-			if !ok {
-				return fmt.Sprintf("preview_rules_batch requires cases[%d] to be an object", i), true
-			}
-			if point, ok := c["point"].(map[string]any); !ok || point == nil {
-				return fmt.Sprintf("preview_rules_batch requires cases[%d].point to be an object", i), true
-			}
-			if expected, exists := c["expected"]; exists {
-				if _, ok := expected.(bool); !ok {
-					return fmt.Sprintf("preview_rules_batch requires cases[%d].expected to be a boolean", i), true
-				}
+			if why := validatePreviewCase(value); why != "" {
+				return fmt.Sprintf("preview_rules_batch: cases[%d] %s", i, why), true
 			}
 		}
-		return s.post("/rules/preview/batch", map[string]any{"match": match, "cases": cases})
+		payload, err := json.Marshal(args)
+		if err != nil {
+			return "invalid preview input", true
+		}
+		return previewVerdict(s.exchange(http.MethodPost, "/rules/preview/batch", payload), cases)
 	}
 	return "unknown tool " + name, true
+}
+
+func validatePreviewCase(value any) string {
+	c, ok := value.(map[string]any)
+	if !ok {
+		return "must be an object"
+	}
+	point, ok := c["point"].(map[string]any)
+	if !ok || !validSample(point) {
+		return "has an invalid point; verify fields, type and exact value"
+	}
+	if expected, exists := c["expected"]; exists {
+		if _, ok := expected.(bool); !ok {
+			return "requires a boolean expected value"
+		}
+	} else if len(c) != 1 {
+		return "has an unknown field"
+	}
+	if len(c) > 2 {
+		return "has an unknown field"
+	}
+	return ""
 }
 
 func catalogLimit(value any) (int, bool) {
