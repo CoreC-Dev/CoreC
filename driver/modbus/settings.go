@@ -1,20 +1,25 @@
 package modbus
 
 import (
+	"fmt"
+	"math"
+	"strings"
+
 	"github.com/CoreC-Dev/CoreC/common/util"
 	"github.com/CoreC-Dev/CoreC/core"
 )
 
-// Settings validation: settings are map[string]any, so a typo like
-// `slve-id` would otherwise sail through validation and silently run
-// the driver against defaults. The known-key sets live
-// next to the code that parses them; settings_drift_test.go fails when
-// a parsed key is missing from a set.
+// modbusTarget is parsed identically for preflight and Init. Only omitted
+// numeric fields take defaults; an explicit value must identify one target.
+type modbusTarget struct {
+	slaveID      uint8
+	host         string
+	port         int
+	serialDevice string
+}
 
-// modbusSettingsKeys is the allowlist shared by every modbus variant;
-// each variant's ValidateSettings unions it with its own keys.
-func modbusSettingsKeys() map[string]bool {
-	return map[string]bool{
+func modbusSettingsKeys(kind string) map[string]bool {
+	keys := map[string]bool{
 		"slave-id":               true,
 		"retry":                  true,
 		"timeout":                true,
@@ -22,57 +27,102 @@ func modbusSettingsKeys() map[string]bool {
 		"reconnect-max-interval": true,
 		"max-reconnect-failures": true,
 	}
+	if kind == "modbus-rtu" {
+		keys["serial-device"] = true
+		keys["baud-rate"] = true
+		keys["data-bits"] = true
+		keys["parity"] = true
+		keys["stop-bits"] = true
+		return keys
+	}
+	keys["host"] = true
+	keys["port"] = true
+	if kind == "modbus-tls" {
+		keys["cert-file"] = true
+		keys["key-file"] = true
+		keys["ca-file"] = true
+	}
+	return keys
 }
 
-// ValidateSettings implements core.SettingsValidator for the TCP/UDP
-// variants (host/port).
+// YAML produces integer types and JSON probes use float64. Every integer
+// in either target range is exactly representable; narrow only after checking.
+func targetInteger(value any, maxValue int) (int, bool) {
+	var n float64
+	switch v := value.(type) {
+	case int:
+		n = float64(v)
+	case int64:
+		n = float64(v)
+	case uint64:
+		n = float64(v)
+	case float64:
+		n = v
+	default:
+		return 0, false
+	}
+	if n < 1 || n > float64(maxValue) || math.Trunc(n) != n {
+		return 0, false
+	}
+	return int(n), true
+}
+
+func parseModbusTarget(kind string, settings map[string]any) (modbusTarget, error) {
+	if err := util.RejectUnknownSettings(settings, modbusSettingsKeys(kind), kind); err != nil {
+		return modbusTarget{}, err
+	}
+	target := modbusTarget{slaveID: 1}
+	if raw, present := settings["slave-id"]; present {
+		id, ok := targetInteger(raw, 247)
+		if !ok {
+			return modbusTarget{}, fmt.Errorf("%s: slave-id must be an integer from 1 to 247", kind)
+		}
+		target.slaveID = uint8(id)
+	}
+	if kind == "modbus-rtu" {
+		if raw, present := settings["serial-device"]; present {
+			target.serialDevice, _ = raw.(string)
+			if strings.TrimSpace(target.serialDevice) == "" || strings.Contains(target.serialDevice, "${") {
+				return modbusTarget{}, fmt.Errorf("%s: serial-device must be a non-empty, resolved device path", kind)
+			}
+		}
+		return target, nil
+	}
+	if raw, present := settings["host"]; present {
+		target.host, _ = raw.(string)
+		if strings.TrimSpace(target.host) == "" || strings.Contains(target.host, "${") {
+			return modbusTarget{}, fmt.Errorf("%s: host must be a non-empty, resolved hostname or IP address", kind)
+		}
+	}
+	target.port = 502
+	if raw, present := settings["port"]; present {
+		port, ok := targetInteger(raw, 65535)
+		if !ok {
+			return modbusTarget{}, fmt.Errorf("%s: port must be an integer from 1 to 65535", kind)
+		}
+		target.port = port
+	}
+	return target, nil
+}
+
 func (d *ModbusTCPDriver) ValidateSettings(settings map[string]any) error {
-	return util.RejectUnknownSettings(settings, union(modbusSettingsKeys(),
-		map[string]bool{"host": true, "port": true}), "modbus")
+	_, err := parseModbusTarget("modbus-tcp", settings)
+	return err
 }
 
-// ValidateSettings implements core.SettingsValidator for the RTU
-// variant (serial parameters).
 func (d *ModbusRTUDriver) ValidateSettings(settings map[string]any) error {
-	return util.RejectUnknownSettings(settings, union(modbusSettingsKeys(),
-		map[string]bool{
-			"serial-device": true,
-			"baud-rate":     true,
-			"data-bits":     true,
-			"parity":        true,
-			"stop-bits":     true,
-		}), "modbus-rtu")
+	_, err := parseModbusTarget("modbus-rtu", settings)
+	return err
 }
 
-// ValidateSettings implements core.SettingsValidator for the TLS
-// variant (host/port + certificate files).
 func (d *ModbusTLSDriver) ValidateSettings(settings map[string]any) error {
-	return util.RejectUnknownSettings(settings, union(modbusSettingsKeys(),
-		map[string]bool{
-			"host":      true,
-			"port":      true,
-			"cert-file": true,
-			"key-file":  true,
-			"ca-file":   true,
-		}), "modbus-tls")
+	_, err := parseModbusTarget("modbus-tls", settings)
+	return err
 }
 
-// ValidateSettings implements core.SettingsValidator for the
-// rtuovertcp/udp/rtuoverudp network variants (host/port).
 func (d *ModbusNetDriver) ValidateSettings(settings map[string]any) error {
-	return util.RejectUnknownSettings(settings, union(modbusSettingsKeys(),
-		map[string]bool{"host": true, "port": true}), "modbus")
-}
-
-func union(a, b map[string]bool) map[string]bool {
-	out := make(map[string]bool, len(a)+len(b))
-	for k := range a {
-		out[k] = true
-	}
-	for k := range b {
-		out[k] = true
-	}
-	return out
+	_, err := parseModbusTarget(d.Type(), settings)
+	return err
 }
 
 var _ core.SettingsValidator = (*ModbusNetDriver)(nil)

@@ -2,6 +2,7 @@ package route
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -13,7 +14,7 @@ func (b *snapshotBuilder) collectRules() {
 	if !b.req.include["rules"] {
 		return
 	}
-	eng := getEngine()
+	eng := b.eng
 	if eng == nil {
 		b.gap("rules", "engine is unavailable")
 		return
@@ -24,7 +25,15 @@ func (b *snapshotBuilder) collectRules() {
 		// Names, match expressions and targets are caller-authored strings and
 		// can contain arbitrary values. The snapshot includes only bounded
 		// operational counters and a synthetic index subject.
-		if !b.add("rules", "rule-"+strconv.Itoa(stat.Index), map[string]any{
+		relation := ""
+		if b.req.transport != "" {
+			targeted := slices.Contains(stat.Targets, b.req.transport) || len(stat.Targets) == 0 && stat.Target == b.req.transport
+			if stat.Action == "drop" || !targeted {
+				continue
+			}
+			relation = "rule_target"
+		}
+		if !b.addBounded("rules", "rule-"+strconv.Itoa(stat.Index), relation, map[string]any{
 			"index":       stat.Index,
 			"priority":    stat.Priority,
 			"disabled":    stat.Disabled,
@@ -41,7 +50,7 @@ func (b *snapshotBuilder) collectLatency() {
 	if !b.req.include["latency"] {
 		return
 	}
-	provider, ok := getEngine().(core.LatencyProvider)
+	provider, ok := b.eng.(core.LatencyProvider)
 	if !ok {
 		b.gap("latency", "engine does not implement LatencyProvider")
 		return
@@ -65,7 +74,7 @@ func (b *snapshotBuilder) collectDataAge() {
 	if !b.req.include["data_age"] {
 		return
 	}
-	provider, ok := getEngine().(core.DataAgeProvider)
+	provider, ok := b.eng.(core.DataAgeProvider)
 	if !ok {
 		b.gap("data_age", "engine does not implement DataAgeProvider")
 		return
@@ -118,7 +127,7 @@ func (b *snapshotBuilder) collectScheduler() {
 	if !b.req.include["scheduler_health"] {
 		return
 	}
-	provider, ok := getEngine().(core.SchedulerHealthProvider)
+	provider, ok := b.eng.(core.SchedulerHealthProvider)
 	if !ok {
 		b.gap("scheduler_health", "engine does not implement SchedulerHealthProvider")
 		return
@@ -143,46 +152,60 @@ func (b *snapshotBuilder) collectTagValues() {
 	if !b.req.include["tag_value"] {
 		return
 	}
-	accessor, ok := getEngine().(core.DataAccessor)
-	if !ok {
-		b.gap("tag_value", "engine does not implement DataAccessor")
+	provider, complete := b.eng.(core.PointSnapshotProvider)
+	b.snap.TagValuesComplete = &complete
+	if b.eng == nil {
+		b.gap("tag_value", "engine unavailable")
 		return
 	}
-	drivers := b.selectedDrivers()
-	if len(drivers) == 0 {
-		return
-	}
-	var staleAfter time.Duration
-	if sp, ok := getEngine().(core.StatsProvider); ok {
-		staleAfter = sp.StaleThreshold()
-	}
-	for _, driver := range drivers {
-		values := accessor.LatestValues(driver)
-		names := make([]string, 0, len(values))
-		for name := range values {
-			names = append(names, name)
+	threshold := b.eng.StaleThreshold()
+	var points []core.DataPoint
+	if exact, ok := provider.(core.TagSnapshotProvider); ok && b.req.tag != "" {
+		points = exact.LatestTagPoints(b.req.driver, b.req.tag)
+	} else if complete {
+		points = provider.LatestPoints(b.req.driver)
+		if b.req.tag != "" {
+			matches := points[:0]
+			for i := range points {
+				if points[i].Tag == b.req.tag {
+					matches = append(matches, points[i])
+				}
+			}
+			points = matches
 		}
-		sort.Strings(names)
-		for _, name := range names {
-			if b.req.tag != "" && name != b.req.tag {
-				continue
-			}
-			dp := values[name]
-			point := map[string]any{
-				"value":          diagnosticValue(dp.Value),
-				"value_redacted": !publicDiagnosticValue(dp.Value),
-				"type":           dp.Type.String(),
-				"quality":        dp.Quality.String(),
-				"timestamp":      dp.Timestamp,
-			}
-			if staleAfter > 0 && time.Since(dp.Timestamp) > staleAfter {
-				point["stale"] = true
-				point["age_sec"] = int64(time.Since(dp.Timestamp).Seconds())
-			}
-			if !b.add("tag_value", driver+"/"+name, point) {
-				return
+	} else {
+		b.gap("tag_value", "legacy name-indexed cache: device coverage unknown")
+		for _, driver := range b.selectedDrivers() {
+			values := b.eng.LatestValues(driver)
+			for name := range values {
+				if b.req.tag != "" && name != b.req.tag {
+					continue
+				}
+				p := values[name]
+				p.Driver = driver
+				p.Tag = name
+				points = append(points, p)
 			}
 		}
+	}
+	sort.Slice(points, func(i, j int) bool {
+		a, c := &points[i], &points[j]
+		if a.Driver != c.Driver {
+			return a.Driver < c.Driver
+		}
+		if a.Device != c.Device {
+			return a.Device < c.Device
+		}
+		return a.Tag < c.Tag
+	})
+	for i := range points {
+		if !b.recordPoint(&points[i], threshold) {
+			complete = false
+			break
+		}
+	}
+	if b.req.tag != "" && b.counts["tag_value"] == 0 {
+		b.gap("tag_value", "no sample for requested tag")
 	}
 }
 
@@ -190,12 +213,12 @@ func (b *snapshotBuilder) collectAlerts() {
 	if !b.req.include["alerts"] {
 		return
 	}
-	provider, ok := getEngine().(core.AlertProvider)
+	provider, ok := b.eng.(core.AlertProvider)
 	if !ok {
 		b.gap("alerts", "engine does not implement AlertProvider")
 		return
 	}
-	active := 0
+	active := make(map[string]bool)
 	activeAlerts := provider.ActiveAlerts()
 	for i := range activeAlerts {
 		a := &activeAlerts[i]
@@ -205,7 +228,7 @@ func (b *snapshotBuilder) collectAlerts() {
 		if b.req.tag != "" && a.Tag != b.req.tag {
 			continue
 		}
-		active++
+		active[a.Key] = true
 		if !b.add("alerts", a.Key, map[string]any{
 			"rule":           a.Rule,
 			"driver":         a.Driver,
@@ -244,7 +267,7 @@ func (b *snapshotBuilder) collectAlerts() {
 			"count":      ev.Alert.Count,
 			"acked":      ev.Alert.Acked,
 			"active":     false,
-			"active_now": active > 0,
+			"active_now": active[ev.Alert.Key],
 		}) {
 			break
 		}
@@ -256,13 +279,13 @@ func (b *snapshotBuilder) collectDeadLetters() {
 		return
 	}
 	var entries []core.DeadLetterEntry
-	if sp, ok := getEngine().(core.StatsProvider); ok {
+	if sp, ok := b.eng.(core.StatsProvider); ok {
 		entries = append(entries, sp.DeadLetterEntries()...)
 	} else {
 		b.gap("dead_letters", "engine does not implement StatsProvider")
 		return
 	}
-	if ip, ok := getEngine().(core.IngressDeadLetterProvider); ok {
+	if ip, ok := b.eng.(core.IngressDeadLetterProvider); ok {
 		entries = append(entries, ip.IngressDeadLetters()...)
 	}
 	for i := range entries {
@@ -271,6 +294,9 @@ func (b *snapshotBuilder) collectDeadLetters() {
 			continue
 		}
 		if b.req.tag != "" && e.Command.Tag != b.req.tag {
+			continue
+		}
+		if b.req.transport != "" && e.Transport != b.req.transport {
 			continue
 		}
 		if !b.inWindow(e.FailedAt) {
@@ -295,7 +321,7 @@ func (b *snapshotBuilder) collectWriteHistory() {
 	if !b.req.include["write_history"] {
 		return
 	}
-	auditor, ok := getEngine().(core.WriteAuditor)
+	auditor, ok := b.eng.(core.WriteAuditor)
 	if !ok {
 		b.gap("write_history", "engine does not implement WriteAuditor")
 		return
@@ -318,11 +344,12 @@ func (b *snapshotBuilder) collectWriteHistory() {
 			"value":          diagnosticValue(e.Value),
 			"value_redacted": !publicDiagnosticValue(e.Value),
 			"type":           e.Type.String(),
-			"success":        e.Success,
-			"has_error":      e.Error != "",
-			"timestamp":      e.Timestamp,
-			"source":         e.Source,
-			"raw":            e.Raw,
+			"device":         e.Device, "request_id": e.RequestID, "outcome_unknown": e.OutcomeUnknown,
+			"success":   e.Success,
+			"has_error": e.Error != "",
+			"timestamp": e.Timestamp,
+			"source":    e.Source,
+			"raw":       e.Raw,
 		}) {
 			break
 		}
@@ -335,7 +362,7 @@ func (b *snapshotBuilder) selectedDrivers() []string {
 	if b.req.driver != "" {
 		return []string{b.req.driver}
 	}
-	sp, ok := getEngine().(core.StatsProvider)
+	sp, ok := b.eng.(core.StatsProvider)
 	if !ok {
 		return nil
 	}

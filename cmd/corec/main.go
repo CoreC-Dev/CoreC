@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -36,6 +37,7 @@ func main() {
 func run() int {
 	flag.StringVar(&configPath, "config", "config.yaml", "path to configuration file")
 	flag.StringVar(&configPath, "c", "config.yaml", "path to configuration file (shorthand)")
+	check := flag.Bool("check", false, "validate configuration and exit without starting CoreC")
 	flag.StringVar(&logLevel, "log-level", "", "override log level (debug, info, warn, error)")
 	// -version prints the injected version and exits — the behavioral hook
 	// the release workflow's version-consistency guard asserts against:
@@ -46,6 +48,28 @@ func run() int {
 
 	if versionOnly {
 		fmt.Println(version)
+		return 0
+	}
+
+	if flag.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "unexpected argument; use -c <file> to select a configuration or -check -c <file> to validate it")
+		return 2
+	}
+
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		reportConfigError(configPath, err)
+		return 1
+	}
+	if *check {
+		if err := engine.ValidateRules(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "rule validation failed: %v\n", err)
+			return 1
+		}
+		for _, warning := range config.IdleWarnings(cfg) {
+			fmt.Fprintln(os.Stderr, "warning (on startup):", warning)
+		}
+		fmt.Printf("Configuration valid: %s (static check only; CoreC not started)\n", configPath)
 		return 0
 	}
 
@@ -64,12 +88,6 @@ func run() int {
   IIoT Data Collection and Distribution Core
 
 `, verStr)
-
-	cfg, err := config.Load(configPath)
-	if err != nil {
-		slog.Error("failed to load config", "path", configPath, "error", err)
-		return 1
-	}
 
 	setupLogging(cfg, logLevel)
 
@@ -130,6 +148,24 @@ func run() int {
 	slog.Info("received signal, shutting down", "signal", sig)
 	armForcedExit(sigCh, os.Exit)
 	return 0
+}
+
+func reportConfigError(path string, err error) {
+	fmt.Fprintf(os.Stderr, "failed to load config %q: %v\n", path, err)
+	// A referenced tags-file can also be missing. Only suggest creating a
+	// configuration if it was the main file that could not be opened.
+	if e, ok := errors.AsType[*os.PathError](err); ok && e.Path == path && errors.Is(e, os.ErrNotExist) {
+		fmt.Fprintln(os.Stderr, `Use -c <file> to select an existing configuration.
+For a first run, create a new config.yaml with this local-only API:
+
+global:
+  api:
+    listen: 127.0.0.1:9090
+    secret: ${COREC_API_SECRET}
+
+Set COREC_API_SECRET to a random secret in the process environment.
+Run corec -check -c config.yaml before starting with corec -c config.yaml.`)
+	}
 }
 
 func setupLogging(cfg *core.Config, override string) {

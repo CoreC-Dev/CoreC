@@ -160,7 +160,7 @@ func TestPreviewRulesBatchCompileErrorsAreResults(t *testing.T) {
 	srv, paths := fakeCoreC(t, 200, body)
 	s := &server{base: srv.URL, secret: "sekrit", client: srv.Client()}
 	text, bad := previewToolCall(t, s, "preview_rules_batch", `{"match":"value >","cases":[{"point":{}}]}`)
-	if bad || text != body || len(*paths) != 1 {
+	if bad || !strings.Contains(text, `"compile_error":"error details redacted"`) || !strings.Contains(text, `"evaluated":0`) || strings.Contains(text, "matched") || len(*paths) != 1 {
 		t.Fatalf("compile verdict = %s, error=%v, paths=%v", text, bad, *paths)
 	}
 }
@@ -199,8 +199,8 @@ func TestPreviewToolsKeepHTTPFailuresAsErrors(t *testing.T) {
 					args = `{"match":"ALL","cases":[{"point":{}}]}`
 				}
 				text, bad := previewToolCall(t, s, tool, args)
-				if !bad || !strings.Contains(text, fmt.Sprintf("HTTP %d", status)) || !strings.Contains(text, "engine reason") {
-					t.Fatalf("failure lost status/reason: %s, error=%v", text, bad)
+				if !bad || !strings.Contains(text, fmt.Sprintf("HTTP %d", status)) || strings.Contains(text, "engine reason") {
+					t.Fatalf("failure lost status or leaked backend text: %s, error=%v", text, bad)
 				}
 			})
 		}

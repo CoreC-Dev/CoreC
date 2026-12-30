@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/CoreC-Dev/CoreC/common/testutil"
@@ -293,6 +294,24 @@ func TestBatcherFlushFinalPublishesRemaining(t *testing.T) {
 	}
 }
 
+func (b *transportBatcher) OfflineBufferPending() int {
+	if b.offlineBuffer == nil {
+		return 0
+	}
+	return b.offlineBuffer.Len()
+}
+
+func (b *transportBatcher) OfflineBufferDrained() uint64 {
+	if b.offlineBuffer == nil {
+		return 0
+	}
+	return b.offlineBuffer.DrainCount()
+}
+
+func (b *transportBatcher) OfflineBufferPushed() uint64 {
+	return b.retry.offlineBufferPushes.Load()
+}
+
 // TestBatcherOfflineBufferPendingNil verifies the nil-buffer contract: a
 // batcher with no offline buffer reports zero for all offline-buffer stats.
 func TestBatcherOfflineBufferPendingNil(t *testing.T) {
@@ -532,44 +551,28 @@ func (t *slowTransport) getPublished() []core.DataPoint {
 	return cp
 }
 
-// TestBatcherPublishAsyncNonBlocking verifies that publish() does NOT block
-// the caller even when PublishBatch is slow. With BatchSize=1 every publish
-// fills the batch and triggers a flush on flushLoop; both publishes return
-// promptly while the slow PublishBatch runs asynchronously.
 func TestBatcherPublishAsyncNonBlocking(t *testing.T) {
-	tr := &slowTransport{publishSlow: 150 * time.Millisecond}
-	cfg := core.TransportConfig{
-		Name:      "slow",
-		BatchSize: 1, // every point triggers a flush
-	}
-	b := newTransportBatcher(tr, cfg, nil, nil, nil, nil, time.Second)
-	if b == nil {
-		t.Fatal("expected non-nil batcher")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		tr := &slowTransport{publishSlow: time.Second}
+		b := newTransportBatcher(tr, core.TransportConfig{BatchSize: 1}, nil, nil, nil, nil, 0)
+		b.start(t.Context())
+		defer b.stop()
 
-	ctx := t.Context()
-	b.start(ctx)
-	defer b.stop()
-
-	// Two publishes with a slow PublishBatch. Each fills the size-1 batch.
-	// If publish() blocked on PublishBatch this loop would take >= 300ms.
-	start := time.Now()
-	for i := range 2 {
-		_ = b.publish(ctx, core.DataPoint{
-			Driver: "plc", Tag: "t", Value: float64(i), Timestamp: time.Now(),
-		})
-	}
-	elapsed := time.Since(start)
-	// The caller must return well before a single slow PublishBatch
-	// completes (150ms). Allow generous headroom for scheduling.
-	if elapsed > 100*time.Millisecond {
-		t.Fatalf("publish() blocked the caller for %v; expected non-blocking (PublishBatch takes %v)", elapsed, tr.publishSlow)
-	}
-
-	// Both points must eventually be published by the async flushLoop.
-	if !testutil.WaitFor(2*time.Second, func() bool { return len(tr.getPublished()) == 2 }) {
-		t.Fatalf("expected 2 published points, got %d", len(tr.getPublished()))
-	}
+		for i := range 2 {
+			if err := b.publish(t.Context(), core.DataPoint{Value: i}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		synctest.Wait()
+		if got := len(tr.getPublished()); got != 0 {
+			t.Fatalf("publish waited for %d deliveries", got)
+		}
+		time.Sleep(2 * tr.publishSlow)
+		synctest.Wait()
+		if got := len(tr.getPublished()); got != 2 {
+			t.Fatalf("published points = %d, want 2", got)
+		}
+	})
 }
 
 // TestBatcherOnPublishCallback verifies that the onPublish callback is
@@ -649,79 +652,58 @@ func TestBatcherOnPublishCallbackDrain(t *testing.T) {
 	}
 }
 
-// TestBatcherPublishDropsWhenFlushQueueFull verifies that when the flush
-// queue overflows (flushLoop can't keep up), batches are evicted and
-// counted in flushBatchesDropped. publish() returns an error when the
-// caller's own batch cannot be enqueued even after eviction (a rare race
-// when multiple workers contend); the primary signal is flushBatchesDropped.
-// This test verifies the eviction + counting path.
+func TestBatcherPublishWithoutQueueCapacity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newTransportBatcher(&flakyTransport{}, core.TransportConfig{BatchSize: 2}, nil, nil, nil, nil, 0)
+		b.retry.route = &deliveryRoute{}
+		for _, queue := range []chan []core.DataPoint{nil, make(chan []core.DataPoint)} {
+			b.buf.flushBatches = queue
+			if err := b.publish(t.Context(), core.DataPoint{Tag: "buffered"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.publish(t.Context(), core.DataPoint{Tag: "retryable"}); err == nil {
+				t.Errorf("expected enqueue to fail without a receiver (nil queue: %t)", queue == nil)
+			}
+		}
+		if got := b.buf.flushBatchesDropped.Load(); got != 2 {
+			t.Fatalf("dropped batches = %d, want 2", got)
+		}
+		if got := b.retry.route.snapshot().Dropped; got != 2 {
+			t.Fatalf("dropped points = %d, want only the two previously buffered points", got)
+		}
+	})
+}
+
 func TestBatcherPublishDropsWhenFlushQueueFull(t *testing.T) {
-	// blockTransport never completes a PublishBatch, so flushBatches
-	// fills up and subsequent publishes must evict/drop.
-	tr := &blockTransport{delay: 30 * time.Second}
-	cfg := core.TransportConfig{
-		Name:      "test",
-		BatchSize: 1, // every point fills a batch and goes to flushBatches
-	}
-	b := newTransportBatcher(tr, cfg, nil, nil, nil, nil, time.Second)
-	if b == nil {
-		t.Fatal("expected non-nil batcher")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		b := newTransportBatcher(&ctxAwaitTransport{}, core.TransportConfig{BatchSize: 1}, nil, nil, nil, nil, time.Second)
+		b.start(t.Context())
+		defer b.stop()
+		capacity := cap(b.buf.flushBatches)
+		if capacity == 0 {
+			t.Fatal("start must create a buffered flush queue")
+		}
 
-	ctx := t.Context()
-	b.start(ctx)
-	defer b.stop()
-
-	// defaultFlushBatchQueueSize is 64. The first batch is consumed by
-	// flushLoop (which blocks on it). The next 64 enqueues fill the queue.
-	// The 65th+ trigger eviction (flushBatchesDropped increments).
-	for i := range defaultFlushBatchQueueSize + 10 {
-		_ = b.publish(ctx, core.DataPoint{
-			Driver: "plc", Tag: "t", Value: float64(i), Timestamp: time.Now(),
-		})
-	}
-
-	// flushBatchesDropped must be > 0: at least 9 evictions occurred
-	// (10 extra batches beyond the 64-slot queue + 1 being processed).
-	if b.buf.flushBatchesDropped.Load() == 0 {
-		t.Fatalf("expected flushBatchesDropped > 0, got %d", b.buf.flushBatchesDropped.Load())
-	}
-}
-
-// blockTransport is a mock Transport whose PublishBatch blocks until the
-// context is cancelled, simulating a transport that hangs. Used to fill
-// the flush queue without consuming batches.
-type blockTransport struct {
-	name   string
-	delay  time.Duration
-	mu     sync.Mutex
-	points []core.DataPoint
-}
-
-func (t *blockTransport) Init(_ context.Context, cfg core.TransportConfig) error {
-	t.name = cfg.Name
-	return nil
-}
-func (t *blockTransport) Start(_ context.Context) error { return nil }
-func (t *blockTransport) Stop() error                   { return nil }
-func (t *blockTransport) Publish(ctx context.Context, point core.DataPoint) error {
-	return t.PublishBatch(ctx, []core.DataPoint{point})
-}
-func (t *blockTransport) PublishBatch(ctx context.Context, points []core.DataPoint) error {
-	select {
-	case <-time.After(t.delay):
-		t.mu.Lock()
-		t.points = append(t.points, points...)
-		t.mu.Unlock()
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-func (t *blockTransport) OnCommand() <-chan core.WriteCommand { return nil }
-func (t *blockTransport) OnData() <-chan core.DataPoint       { return nil }
-func (t *blockTransport) Name() string                        { return t.name }
-func (t *blockTransport) Type() string                        { return "block" }
-func (t *blockTransport) Status() core.TransportStatus {
-	return core.TransportStatus{Name: t.name, Type: "block", State: core.StateConnected}
+		// Hold the consumer in PublishBatch while producers contend for the queue.
+		if err := b.publish(t.Context(), core.DataPoint{}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		const overflow = 8
+		var producers sync.WaitGroup
+		for i := range capacity + overflow {
+			producers.Go(func() {
+				if err := b.publish(t.Context(), core.DataPoint{Value: i}); err != nil {
+					t.Errorf("publish %d failed after eviction: %v", i, err)
+				}
+			})
+		}
+		producers.Wait()
+		if got := len(b.buf.flushBatches); got != capacity {
+			t.Errorf("queued batches = %d, want %d", got, capacity)
+		}
+		if got := b.buf.flushBatchesDropped.Load(); got != overflow {
+			t.Errorf("evicted batches = %d, want %d", got, overflow)
+		}
+	})
 }

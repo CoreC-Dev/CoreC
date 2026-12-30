@@ -35,8 +35,7 @@ type OPCUADriver struct {
 
 	client *opcua.Client
 
-	tags    map[string]core.TagConfig
-	nodeIDs map[string]*ua.NodeID
+	*opcuaReadIndex
 
 	subMode      bool
 	subInterval  time.Duration
@@ -54,10 +53,9 @@ func NewOPCUADriver(config core.DriverConfig) (core.Driver, error) {
 		bufSize = 1024
 	}
 	d := &OPCUADriver{
-		tags:          make(map[string]core.TagConfig),
-		nodeIDs:       make(map[string]*ua.NodeID),
-		subChannel:    make(chan core.DataPoint, bufSize),
-		subBufferSize: bufSize,
+		opcuaReadIndex: &opcuaReadIndex{tags: make(map[string]*opcuaTag)},
+		subChannel:     make(chan core.DataPoint, bufSize),
+		subBufferSize:  bufSize,
 	}
 	d.SetMeta(config.Name, TypeName, config)
 	d.SetConnectFunc(func() error { return d.connect(d.Context()) })
@@ -66,7 +64,7 @@ func NewOPCUADriver(config core.DriverConfig) (core.Driver, error) {
 		if d.client != nil {
 			closeCtx, closeCancel := context.WithTimeout(context.Background(), d.timeout)
 			defer closeCancel()
-			d.client.Close(closeCtx)
+			_ = d.client.Close(closeCtx)
 			d.client = nil
 		}
 	})
@@ -95,30 +93,17 @@ func (d *OPCUADriver) Init(ctx context.Context, config core.DriverConfig) error 
 		return fmt.Errorf("opcua: endpoint is required (e.g. opc.tcp://192.168.1.10:4840)")
 	}
 
-	// Security settings
-	if sp, ok := settings["security-policy"].(string); ok {
-		d.securityPolicy = sp
-	}
-	if sm, ok := settings["security-mode"].(string); ok {
-		d.securityMode = sm
-	}
-	if u, ok := settings["username"].(string); ok {
-		d.username = u
-	}
-	if p, ok := settings["password"].(string); ok {
-		d.password = p
-	}
-	if cert, ok := settings["cert-file"].(string); ok {
-		d.certFile = cert
-	}
-	if key, ok := settings["key-file"].(string); ok {
-		d.keyFile = key
-	}
+	// Omitted settings must not carry credentials across endpoints on Restart.
+	d.securityPolicy, _ = settings["security-policy"].(string)
+	d.securityMode, _ = settings["security-mode"].(string)
+	d.username, _ = settings["username"].(string)
+	d.password, _ = settings["password"].(string)
+	d.certFile, _ = settings["cert-file"].(string)
+	d.keyFile, _ = settings["key-file"].(string)
 
 	// Mode
-	if mode, ok := settings["mode"].(string); ok && mode == "subscription" {
-		d.subMode = true
-	}
+	mode, _ := settings["mode"].(string)
+	d.subMode = mode == "subscription"
 	d.subInterval = util.GetDurationSetting(settings, "subscription-interval", 500*time.Millisecond)
 
 	// Timeout
@@ -128,16 +113,25 @@ func (d *OPCUADriver) Init(ctx context.Context, config core.DriverConfig) error 
 	d.ParseReconnectSettings(settings)
 	d.maxBatchSize = util.GetIntSetting(settings, "max-batch-size", 1000)
 
-	// Parse tags and node IDs
+	index := &opcuaReadIndex{tags: make(map[string]*opcuaTag, len(config.Tags))}
+	entries := make([]opcuaTag, len(config.Tags))
 	for i := range config.Tags {
-		tag := config.Tags[i]
-		d.tags[tag.Name] = tag
+		tag := &config.Tags[i]
 		nodeID, err := ua.ParseNodeID(tag.Address)
 		if err != nil {
 			return fmt.Errorf("opcua tag %s: invalid NodeID %q: %w", tag.Name, tag.Address, err)
 		}
-		d.nodeIDs[tag.Name] = nodeID
+		dt, ok := core.ParseDataType(tag.Type)
+		if !ok {
+			return fmt.Errorf("opcua tag %s: invalid data type %q", tag.Name, tag.Type)
+		}
+		entries[i] = opcuaTag{
+			name: tag.Name, dt: dt, scale: tag.Scale, offset: tag.Offset,
+			node: ua.ReadValueID{NodeID: nodeID, AttributeID: ua.AttributeIDValue, DataEncoding: &ua.QualifiedName{}},
+		}
+		index.tags[tag.Name] = &entries[i]
 	}
+	d.opcuaReadIndex = index
 
 	slog.Info("opcua driver initialized",
 		"name", d.Name(),

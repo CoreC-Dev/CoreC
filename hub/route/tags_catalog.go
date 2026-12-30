@@ -68,17 +68,22 @@ func getTagsCatalog(w http.ResponseWriter, r *http.Request) {
 		offset = n
 	}
 
-	// Flatten in config order so a cursor stays meaningful across pages of one
-	// configuration.
-	all := make([]catalogTag, 0, 64)
+	// Count every matching driver, but project only the requested page.
+	resp := catalogResponse{Tags: make([]catalogTag, 0, min(limit, 64))}
 	for i := range cfg.Drivers {
 		d := &cfg.Drivers[i]
 		if driverFilter != "" && d.Name != driverFilter {
 			continue
 		}
-		for j := range d.Tags {
-			t := &d.Tags[j]
-			all = append(all, catalogTag{
+		start := max(offset-resp.Total, 0)
+		resp.Total += len(d.Tags)
+		if start >= len(d.Tags) || len(resp.Tags) == limit {
+			continue
+		}
+		count := min(len(d.Tags)-start, limit-len(resp.Tags))
+		for j := range count {
+			t := &d.Tags[start+j]
+			resp.Tags = append(resp.Tags, catalogTag{
 				Driver:   d.Name,
 				Name:     t.Name,
 				Address:  t.Address,
@@ -93,12 +98,7 @@ func getTagsCatalog(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if offset > len(all) {
-		offset = len(all)
-	}
-	end := min(offset+limit, len(all))
-	resp := catalogResponse{Tags: all[offset:end], Total: len(all)}
-	if end < len(all) {
+	if end := offset + len(resp.Tags); end < resp.Total {
 		resp.NextCursor = strconv.Itoa(end)
 	}
 	render(w, r, http.StatusOK, resp)

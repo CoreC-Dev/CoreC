@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/CoreC-Dev/CoreC/core"
 )
@@ -22,29 +23,78 @@ import (
 // spelling (config/validate.go), so a typo can never widen permissions
 // silently.
 
-// tagWriteProtectionReason returns a non-empty rejection reason when the
-// named tag is configured read-only. A tag missing from the snapshot is
-// not rejected here: unknown tags stay the driver's "tag not found" case.
-func tagWriteProtectionReason(tags []core.TagConfig, tagName string) string {
+type installedTags struct {
+	tags      []core.TagConfig
+	positions map[string]int
+	grouped   bool
+}
+
+func indexDriverTags(tags []core.TagConfig) installedTags {
+	// An embedder may reorder or edit its own draft without installing it.
+	idx := installedTags{tags: slices.Clone(tags), positions: make(map[string]int, len(tags))}
+	for i := range idx.tags {
+		t := &idx.tags[i]
+		if _, exists := idx.positions[t.Name]; exists {
+			idx.positions[t.Name] = -1
+		} else {
+			idx.positions[t.Name] = i
+		}
+		idx.grouped = idx.grouped || t.Group != ""
+	}
+	return idx
+}
+
+func (idx installedTags) group(name string) string {
+	if !idx.grouped {
+		return ""
+	}
+	i, ok := idx.positions[name]
+	if !ok {
+		return ""
+	}
+	if i >= 0 {
+		return idx.tags[i].Group
+	}
+	// Programmatically supplied duplicates use the last nonempty group.
+	var group string
+	for i := range idx.tags {
+		if idx.tags[i].Name == name && idx.tags[i].Group != "" {
+			group = idx.tags[i].Group
+		}
+	}
+	return group
+}
+
+func (idx installedTags) writable(name string) (*core.TagConfig, error) {
+	i, ok := idx.positions[name]
+	if !ok {
+		return writableTag(nil, name)
+	}
+	if i < 0 {
+		return writableTag(idx.tags, name)
+	}
+	return writableTag(idx.tags[i:i+1], name)
+}
+
+// writableTag returns nil for an unconfigured name. Drivers can address
+// dynamic tags and supply their own per-command not-found refusal.
+func writableTag(tags []core.TagConfig, tagName string) (*core.TagConfig, error) {
+	var tag *core.TagConfig
 	for i := range tags {
 		if tags[i].Name != tagName {
 			continue
 		}
-		if tags[i].Protect == "read-only" {
-			return fmt.Sprintf("tag %q is read-only (protect: read-only)", tagName)
+		if tag != nil {
+			return nil, fmt.Errorf("ambiguous tag %q", tagName)
 		}
-		return ""
-	}
-	return ""
-}
-
-// isWriteOnlyTag reports whether the named tag is configured write-only.
-// Such tags are skipped when building schedule tasks.
-func isWriteOnlyTag(tags []core.TagConfig, tagName string) bool {
-	for i := range tags {
-		if tags[i].Name == tagName {
-			return tags[i].Protect == "write-only"
+		tag = &tags[i]
+		switch tag.Protect {
+		case "", "read-write", "write-only":
+		case "read-only":
+			return nil, fmt.Errorf("tag %q is read-only (protect: read-only)", tagName)
+		default:
+			return nil, fmt.Errorf("unknown protection for tag %q", tagName)
 		}
 	}
-	return false
+	return tag, nil
 }

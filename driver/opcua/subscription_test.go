@@ -22,7 +22,13 @@ func startSubLoop(t *testing.T, d *OPCUADriver,
 	ctx, cancelFn := context.WithCancel(context.Background())
 	notifyCh = make(chan *opcua.PublishNotificationData, 8)
 	d.subWg.Add(1)
-	go d.subscriptionLoop(ctx, notifyCh, handleToTag, tags)
+	compiled := make(map[string]*opcuaTag, len(tags))
+	for name := range tags {
+		tag := tags[name]
+		dt, _ := core.ParseDataType(tag.Type)
+		compiled[name] = &opcuaTag{name: name, dt: dt, scale: tag.Scale, offset: tag.Offset}
+	}
+	go d.subscriptionLoop(ctx, notifyCh, handleToTag, compiled)
 	return notifyCh, func() {
 		cancelFn()
 		d.subWg.Wait()
@@ -133,6 +139,18 @@ func TestOPCUASubscriptionLoopNilValue(t *testing.T) {
 	notifyCh, stop := startSubLoop(t, d, handleToTag, tags)
 	defer stop()
 
+	// A bad status is meaningful even if the server omits the Variant.
+	notifyCh <- &opcua.PublishNotificationData{Value: &ua.DataChangeNotification{
+		MonitoredItems: []*ua.MonitoredItemNotification{nil, {ClientHandle: 0, Value: &ua.DataValue{Status: ua.StatusBadNodeIDUnknown}}},
+	}}
+	select {
+	case dp := <-d.subChannel:
+		if dp.Quality != core.QualityBad || dp.Value != nil {
+			t.Errorf("bad status without a variant: %+v", dp)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing bad status without a variant")
+	}
 	// item.Value itself is nil.
 	notifyCh <- &opcua.PublishNotificationData{
 		Value: &ua.DataChangeNotification{
@@ -170,7 +188,7 @@ func TestOPCUASubscriptionLoopChannelClosed(t *testing.T) {
 	ctx := t.Context()
 	notifyCh := make(chan *opcua.PublishNotificationData, 8)
 	d.subWg.Add(1)
-	go d.subscriptionLoop(ctx, notifyCh, map[uint32]string{}, map[string]core.TagConfig{})
+	go d.subscriptionLoop(ctx, notifyCh, map[uint32]string{}, nil)
 
 	close(notifyCh)
 	done := make(chan struct{})
@@ -192,7 +210,7 @@ func TestOPCUASubscriptionLoopContextCancelled(t *testing.T) {
 	ctx, cancelFn := context.WithCancel(context.Background())
 	notifyCh := make(chan *opcua.PublishNotificationData, 8)
 	d.subWg.Add(1)
-	go d.subscriptionLoop(ctx, notifyCh, map[uint32]string{}, map[string]core.TagConfig{})
+	go d.subscriptionLoop(ctx, notifyCh, map[uint32]string{}, nil)
 
 	cancelFn()
 	done := make(chan struct{})

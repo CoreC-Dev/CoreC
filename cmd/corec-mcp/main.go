@@ -1,15 +1,13 @@
 // Package main implements corec-mcp: a stateless Model Context Protocol
 // adapter that exposes a running CoreC instance to AI agents.
 //
-// Every tool delegates to CoreC's control-plane REST API: the API secret
-// authenticates each call, per-tag write protection rejects read-only
-// points, write pacing refuses writes that arrive too soon, and each
-// write lands in the audit history.
+// REST requests authenticate with the API secret. Control tools are opt-in;
+// only verified, revision-bound writes can reach the control plane.
 //
 // Usage:
 //
-//	corec-mcp -url http://127.0.0.1:8080 -secret $COREC_API_SECRET
-//	corec-mcp -url ... -secret ... -allow-write
+//	corec-mcp -url http://127.0.0.1:8080
+//	corec-mcp -url ... -allow-write
 //
 // The secret may also come from COREC_API_SECRET. Transport is stdio
 // (newline-delimited JSON-RPC 2.0), which is what local MCP clients use.
@@ -25,9 +23,7 @@ import (
 	"time"
 )
 
-// defaultTimeout bounds one control-plane round trip. Writes legitimately take
-// longer than reads (driver retries), so the timeout is generous rather than
-// tight; the engine's own deadlines do the fine-grained enforcement.
+// defaultTimeout bounds one control-plane round trip.
 const defaultTimeout = 30 * time.Second
 
 var version = "dev" // injected via ldflags: -X main.version=<version>
@@ -47,8 +43,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "corec-mcp: -url is required (e.g. http://127.0.0.1:8080)")
 		os.Exit(2)
 	}
-	if u, err := url.Parse(*baseURL); err != nil || u.Scheme == "" || u.Host == "" {
-		fmt.Fprintf(os.Stderr, "corec-mcp: invalid -url %q (want scheme://host:port)\n", *baseURL)
+	if u, err := url.Parse(*baseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		fmt.Fprintln(os.Stderr, "corec-mcp: invalid -url (want http(s)://host:port without credentials, query or fragment)")
 		os.Exit(2)
 	}
 
@@ -56,7 +52,7 @@ func main() {
 	if key == "" {
 		key = os.Getenv("COREC_API_SECRET")
 	}
-	if key == "" {
+	if strings.TrimSpace(key) == "" {
 		fmt.Fprintln(os.Stderr, "corec-mcp: no API secret: pass -secret or set COREC_API_SECRET")
 		os.Exit(2)
 	}
@@ -69,6 +65,8 @@ func main() {
 	}
 	if !*allowWrite {
 		fmt.Fprintln(os.Stderr, "corec-mcp: read-only mode (pass -allow-write to enable control tools)")
+	} else {
+		fmt.Fprintln(os.Stderr, "corec-mcp: write tools enabled; this server does not obtain human approval. Never retry an unknown write automatically.")
 	}
 	if err := srv.serve(os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "corec-mcp: %v\n", err)

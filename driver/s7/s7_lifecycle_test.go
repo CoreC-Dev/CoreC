@@ -49,15 +49,12 @@ func TestNewS7Driver(t *testing.T) {
 		t.Fatalf("NewS7Driver returned %T, want *S7Driver", driver)
 	}
 
-	// A brand-new driver must start disconnected with empty, non-nil maps.
+	// A new driver must start disconnected with an empty tag index.
 	if d.GetState() != core.StateDisconnected {
 		t.Errorf("initial state = %v, want StateDisconnected", d.GetState())
 	}
-	if d.tags == nil || d.addrs == nil {
-		t.Errorf("tag/address maps must be initialized, got tags=%v addrs=%v", d.tags, d.addrs)
-	}
-	if len(d.tags) != 0 || len(d.addrs) != 0 {
-		t.Errorf("tag maps must be empty, got tags=%d addrs=%d", len(d.tags), len(d.addrs))
+	if d.tags == nil || len(d.tags) != 0 {
+		t.Errorf("expected an empty tag index, got %v", d.tags)
 	}
 
 	// Status() must agree with the raw state.
@@ -227,23 +224,18 @@ func TestInit_ConfigParsing(t *testing.T) {
 				t.Errorf("maxReconnectBackoff = %v, want %v", d.MaxReconnectBackoff(), tt.wantMaxReconnect)
 			}
 
-			// Every configured tag must land in both the config map and the
-			// parsed-address map; Status().TagCount must agree.
+			// Every tag must have its parsed address and type in the index.
 			if len(d.tags) != tt.wantTagCount {
 				t.Errorf("len(tags) = %d, want %d", len(d.tags), tt.wantTagCount)
-			}
-			if len(d.addrs) != tt.wantTagCount {
-				t.Errorf("len(addrs) = %d, want %d", len(d.addrs), tt.wantTagCount)
 			}
 			if got := d.Status().TagCount; got != tt.wantTagCount {
 				t.Errorf("Status().TagCount = %d, want %d", got, tt.wantTagCount)
 			}
 			for _, tag := range tt.tags {
-				if _, ok := d.tags[tag.Name]; !ok {
-					t.Errorf("tag %q missing from tags map", tag.Name)
-				}
-				if _, ok := d.addrs[tag.Name]; !ok {
-					t.Errorf("tag %q missing from addrs map", tag.Name)
+				dt, _ := core.ParseDataType(tag.Type)
+				addr, err := parseS7Address(tag.Address, dt)
+				if got, ok := d.tags[tag.Name]; !ok || err != nil || got.addr != addr || got.dt != dt {
+					t.Errorf("tag %q not indexed correctly: %+v", tag.Name, got)
 				}
 			}
 		})
@@ -450,8 +442,8 @@ func TestRestart_Reinit(t *testing.T) {
 	if len(d.tags) != 1 {
 		t.Errorf("tag count after Restart = %d, want 1", len(d.tags))
 	}
-	if _, ok := d.addrs["x"]; !ok {
-		t.Errorf("tag %q missing from addrs map after Restart", "x")
+	if tag, ok := d.tags["x"]; !ok || tag.addr.size == 0 {
+		t.Errorf("tag %q missing parsed address after Restart", "x")
 	}
 
 	// Start ran and the connect failed gracefully, so the driver must be

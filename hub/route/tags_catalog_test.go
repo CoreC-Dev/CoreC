@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"testing"
 
 	"github.com/CoreC-Dev/CoreC/core"
@@ -97,6 +98,24 @@ func TestTagsCatalogPaginates(t *testing.T) {
 	}
 	if second.Tags[0].Name != "level" {
 		t.Errorf("second page tag = %+v", second.Tags[0])
+	}
+}
+
+func TestTagsCatalogCursorAcrossDrivers(t *testing.T) {
+	cfg := catalogConfig()
+	cfg.Drivers = append(cfg.Drivers, core.DriverConfig{Name: "empty"}, core.DriverConfig{Name: "plc3", Tags: []core.TagConfig{{Name: "final"}}})
+	ts := catalogServer(t, cfg)
+	out, status := getCatalog(t, ts, url.Values{"cursor": {"1"}, "limit": {"2"}})
+	if status != http.StatusOK || out.Total != 4 || len(out.Tags) != 2 || out.Tags[0].Name != "press" || out.Tags[1].Name != "level" || out.NextCursor != "3" {
+		t.Fatal(status, out)
+	}
+	out, status = getCatalog(t, ts, url.Values{"cursor": {"3"}})
+	if status != http.StatusOK || out.Total != 4 || len(out.Tags) != 1 || out.Tags[0].Name != "final" || out.NextCursor != "" {
+		t.Fatal(status, out)
+	}
+	out, status = getCatalog(t, ts, url.Values{"cursor": {strconv.Itoa(int(^uint(0) >> 1))}})
+	if status != http.StatusOK || out.Total != 4 || out.Tags == nil || len(out.Tags) != 0 || out.NextCursor != "" {
+		t.Fatal(status, out)
 	}
 }
 

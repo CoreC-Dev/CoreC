@@ -342,27 +342,13 @@ func (b *transportBatcher) drainOnce() {
 	}
 }
 
-// publish adds a point to the buffer and, when the batch is full, hands the
-// full batch to flushLoop asynchronously. It never blocks the caller: the
-// flush (PublishBatch + retry + offline buffering) runs on the batcher's
-// own flushLoop goroutine.
+// publish buffers a point or queues a full batch without waiting for the
+// transport. The stopped check, append and enqueue share b.buf.mu with
+// stop's flag update. No points can be added after stop takes ownership
+// of the queue and partial buffer for the final flush.
 //
-// The append and the flush-queue enqueue happen in one b.buf.mu critical
-// section together with the stopped check: stop() sets the stopped flag
-// under the same mutex before
-// cancelling the loops, so a batch can never be enqueued after flushLoop
-// has drained the queue on its way out, and a point can never be appended
-// after flushFinal has swapped the buffer. Publishes that lose this race
-// are rejected, counted in publishRejected and logged instead of being
-// silently stranded. All channel operations below are non-blocking, so
-// holding the mutex cannot deadlock against flushLoop.
-//
-// Returns nil when the point was successfully buffered or enqueued for
-// async flush. Returns an error when the batcher is stopped (point
-// rejected) or when the flush queue is full and the batch containing the
-// caller's point could not be enqueued even after evicting the oldest
-// pending batch — in both cases the data is lost and the caller can try
-// a fallback transport.
+// If stopped or unable to enqueue the batch, publish returns an error so
+// the caller can try the current point on a fallback transport.
 func (b *transportBatcher) publish(ctx context.Context, point core.DataPoint) error {
 	b.buf.mu.Lock()
 	defer b.buf.mu.Unlock()
@@ -403,9 +389,9 @@ func (b *transportBatcher) publish(ctx context.Context, point core.DataPoint) er
 		)
 	default:
 	}
-	// Retry enqueue after eviction. If still full, the new batch
-	// (containing the caller's point) is lost — return an error so
-	// the caller can try a fallback transport.
+	// b.buf.mu serializes producers, so a receive or eviction leaves room
+	// in the buffered queue. Keep the retry nonblocking for a nil queue
+	// (before start) or an unbuffered queue without a receiver.
 	select {
 	case b.buf.flushBatches <- fullBatch:
 		b.retry.route.enqueued()

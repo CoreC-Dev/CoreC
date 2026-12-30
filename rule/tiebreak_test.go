@@ -1,7 +1,6 @@
 // Tie-break tests for same-priority rule evaluation.
-// Same-priority rules evaluate in configuration order: the stable sort
-// keeps the config order within equal priorities and the driver-index
-// merge uses the build position as the tie-break.
+// Same-priority rules evaluate in configuration order, including when
+// only some of their expressions have driver constraints.
 package rule
 
 import (
