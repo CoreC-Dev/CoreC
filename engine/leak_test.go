@@ -79,6 +79,48 @@ func TestTagFileReloadNoGoroutineLeak(t *testing.T) {
 	}
 }
 
+func TestReplacingDriverRetiresOnlyItsPreviousWatcher(t *testing.T) {
+	registerMockTypes()
+	path := filepath.Join(t.TempDir(), "tags.yaml")
+	if err := os.WriteFile(path, []byte("- name: pressure\n  address: '40001'\n  type: int16\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := core.DriverConfig{Name: "watched", Type: "mock-state", TagsFile: path, TagsInterval: "1h"}
+	e := New().(*CoreCEngine)
+	if err := e.Start(t.Context(), &core.Config{Drivers: []core.DriverConfig{cfg}}); err != nil {
+		t.Fatal(err)
+	}
+	defer e.Stop()
+	watchers := e.driverReg.tagFileWatchers
+	first := watchers[cfg.Name]
+	invalid := cfg
+	invalid.Type = "no-such-driver"
+	if err := e.AddDriver(invalid); err == nil || first == nil || watchers[cfg.Name] != first {
+		t.Fatal("failed replacement changed the live watcher")
+	}
+	if err := e.AddDriver(cfg); err != nil {
+		t.Fatal(err)
+	}
+	second := watchers[cfg.Name]
+	if second == nil || second == first {
+		t.Fatal("missing replacement watcher")
+	}
+	select {
+	case <-first.done:
+	default:
+		t.Fatal("previous watcher can still replace the new driver")
+	}
+	cfg.TagsFile, cfg.TagsInterval = "", ""
+	if err := e.AddDriver(cfg); err != nil || watchers[cfg.Name] != nil {
+		t.Fatalf("replacing with an inline configuration: %v", err)
+	}
+	select {
+	case <-second.done:
+	default:
+		t.Fatal("file reloads still active for inline configuration")
+	}
+}
+
 func itoa(j int) string {
 	return string(rune('0' + j))
 }

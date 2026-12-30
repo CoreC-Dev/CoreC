@@ -22,6 +22,18 @@ var (
 )
 
 func parseS7Address(addrStr string, dt core.DataType) (s7Address, error) {
+	addr, err := parseS7AddressFields(addrStr, dt)
+	if err != nil {
+		return s7Address{}, err
+	}
+	// S7 ANY encodes a 16-bit DB number and a 24-bit bit address.
+	if addr.dbNumber > 0xffff || addr.start > (1<<21)-addr.size {
+		return s7Address{}, fmt.Errorf("s7: address exceeds DB or byte range: %s", addrStr)
+	}
+	return addr, nil
+}
+
+func parseS7AddressFields(addrStr string, dt core.DataType) (s7Address, error) {
 	addrStr = strings.TrimSpace(addrStr)
 
 	// validateBitOffset ensures the bit offset is 0–7. Values ≥ 8 cause

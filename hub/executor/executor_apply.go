@@ -13,7 +13,12 @@ import (
 func ApplyConfig(cfg *core.Config, force bool) error {
 	mux.Lock()
 	defer mux.Unlock()
-	return applyConfigLocked(cfg, force)
+	if err := applyConfigLocked(cfg, force); err != nil {
+		return err
+	}
+	// Direct Go callers supply no authored YAML.
+	activeSource = configSource{unknown: activeSource.unknown || len(activeSource.refs) > 0}
+	return nil
 }
 
 func applyConfigLocked(cfg *core.Config, force bool) error {
@@ -23,18 +28,7 @@ func applyConfigLocked(cfg *core.Config, force bool) error {
 
 	slog.Info("applying configuration updates")
 
-	// Step 1: Update log level
-	if cfg.Global.LogLevel != "" {
-		if lvl, ok := log.ParseLevel(cfg.Global.LogLevel); ok {
-			log.SetLevel(lvl)
-		}
-	}
-
-	// Warn about config sections that cannot be hot-applied
-	// (require a restart).
-	warnRestartRequired(currentCfg, cfg)
-
-	// Step 2: Suspend engine to pause task ticks
+	// Suspend engine to pause task ticks.
 	if err := engine.Suspend(); err != nil {
 		slog.Error("failed to suspend engine during config reload", "error", err)
 	}
@@ -57,7 +51,7 @@ func applyConfigLocked(cfg *core.Config, force bool) error {
 	// while /configs/raw kept showing them).
 	act := &diffActions{}
 
-	// Step 3: Diff and update drivers
+	// Diff and update drivers.
 	if err := diffDrivers(oldCfg.Drivers, cfg.Drivers, force, act); err != nil {
 		act.rollback(oldCfg)
 		slog.Warn("config reload rolled back to pre-reload state: driver diff failed",
@@ -65,7 +59,7 @@ func applyConfigLocked(cfg *core.Config, force bool) error {
 		return fmt.Errorf("error updating drivers: %w", err)
 	}
 
-	// Step 4: Diff and update transports
+	// Diff and update transports.
 	if err := diffTransports(oldCfg.Transports, cfg.Transports, force, act); err != nil {
 		act.rollback(oldCfg)
 		slog.Warn("config reload rolled back to pre-reload state: transport diff failed",
@@ -73,7 +67,7 @@ func applyConfigLocked(cfg *core.Config, force bool) error {
 		return fmt.Errorf("error updating transports: %w", err)
 	}
 
-	// Step 5: Update rules
+	// Update rules.
 	if force || !reflect.DeepEqual(oldCfg.Rules, cfg.Rules) {
 		if err := engine.SetRules(cfg.Rules); err != nil {
 			act.rollback(oldCfg)
@@ -85,7 +79,7 @@ func applyConfigLocked(cfg *core.Config, force bool) error {
 		slog.Info("rules updated", "count", len(cfg.Rules))
 	}
 
-	// Step 5b: Hot-apply derived tags (a derived-tags change must
+	// Hot-apply derived tags (a derived-tags change must
 	// actually take effect — PUT must not return success while nothing
 	// happens). The engine compiles the
 	// new set before stopping the old evaluator, so a broken expression
@@ -109,48 +103,51 @@ func applyConfigLocked(cfg *core.Config, force bool) error {
 		}
 	}
 
+	if lvl, ok := log.ParseLevel(cfg.Global.LogLevel); ok {
+		log.SetLevel(lvl)
+		running.Global.LogLevel = cfg.Global.LogLevel
+	}
 	publishConfigLocked(cfg)
+	lastReceipt.Restart = restartRequiredLocked(cfg)
+	for _, section := range lastReceipt.Restart {
+		slog.Warn("configuration requires restart to take effect", "section", section)
+	}
 	slog.Info("configuration reload completed successfully")
 	return nil
 }
 
-// warnRestartRequired logs warnings for configuration sections that
-// ApplyConfig cannot hot-apply and therefore require a process restart to
-// take effect:
-//   - api.listen / api.secret / api TLS — the HTTP server is bound once at
-//     boot; reload cannot rebind or re-authenticate it,
-//   - rule-providers, rule-groups, and engine tuning parameters — silently
-//     ignored by ApplyConfig; warn so operators know a restart is needed,
-//   - node (topology auto-discovery) and global.buffer (offline buffer) —
-//     wired once at engine start; warn so operators know a restart is
-//     needed.
-func warnRestartRequired(oldCfg, cfg *core.Config) {
-	if oldCfg == nil {
-		return
+// Compare cold settings to the running process, not the last requested
+// configuration. A later unrelated change must not erase pending restarts.
+func restartRequiredLocked(cfg *core.Config) []string {
+	sections := []string{}
+	add := func(section string, changed bool) {
+		if changed {
+			sections = append(sections, section)
+		}
 	}
-	if cfg.Global.API.Listen != "" && cfg.Global.API.Listen != oldCfg.Global.API.Listen {
-		slog.Warn("api.listen changed but requires restart to take effect",
-			"old", oldCfg.Global.API.Listen, "new", cfg.Global.API.Listen)
+	api, liveAPI := cfg.Global.API, running.Global.API
+	if len(api.AllowedOrigins) == 0 && len(liveAPI.AllowedOrigins) == 0 {
+		api.AllowedOrigins, liveAPI.AllowedOrigins = nil, nil
 	}
-	if cfg.Global.API.Secret != "" && cfg.Global.API.Secret != oldCfg.Global.API.Secret {
-		slog.Warn("api.secret changed but requires restart to take effect")
+	add("global.api", !reflect.DeepEqual(api, liveAPI))
+	add("global.engine", cfg.Global.Engine != running.Global.Engine)
+	add("global.buffer", cfg.Global.Buffer != running.Global.Buffer)
+	add("global.log-format", (cfg.Global.LogFormat == "json") != (running.Global.LogFormat == "json"))
+	// Unspecified levels default to info at startup; only a named, valid
+	// level changes the runtime during a reload.
+	if _, ok := log.ParseLevel(cfg.Global.LogLevel); !ok {
+		level, valid := log.ParseLevel(running.Global.LogLevel)
+		add("global.log-level", valid && level != slog.LevelInfo)
 	}
-	if cfg.Global.API.TLSCert != oldCfg.Global.API.TLSCert || cfg.Global.API.TLSKey != oldCfg.Global.API.TLSKey {
-		slog.Warn("api TLS config changed but requires restart to take effect")
+	add("rule-providers", (len(cfg.RuleProviders) != 0 || len(running.RuleProviders) != 0) && !reflect.DeepEqual(cfg.RuleProviders, running.RuleProviders))
+	add("rule-groups", (len(cfg.RuleGroups) != 0 || len(running.RuleGroups) != 0) && !reflect.DeepEqual(cfg.RuleGroups, running.RuleGroups))
+	node, liveNode := cfg.Node, running.Node
+	if len(node.Subscribe) == 0 && len(liveNode.Subscribe) == 0 {
+		node.Subscribe, liveNode.Subscribe = nil, nil
 	}
-	if !reflect.DeepEqual(oldCfg.RuleProviders, cfg.RuleProviders) {
-		slog.Warn("rule-providers changed but requires restart to take effect")
+	add("node", !reflect.DeepEqual(node, liveNode))
+	if _, ok := engine.(core.DerivedTagApplier); !ok {
+		add("derived-tags", (len(cfg.DerivedTags) != 0 || len(running.DerivedTags) != 0) && !reflect.DeepEqual(cfg.DerivedTags, running.DerivedTags))
 	}
-	if !reflect.DeepEqual(oldCfg.RuleGroups, cfg.RuleGroups) {
-		slog.Warn("rule-groups changed but requires restart to take effect")
-	}
-	if !reflect.DeepEqual(oldCfg.Global.Engine, cfg.Global.Engine) {
-		slog.Warn("engine tuning parameters changed but require restart to take effect")
-	}
-	if !reflect.DeepEqual(oldCfg.Node, cfg.Node) {
-		slog.Warn("node (auto-discovery) config changed but requires restart to take effect")
-	}
-	if !reflect.DeepEqual(oldCfg.Global.Buffer, cfg.Global.Buffer) {
-		slog.Warn("global.buffer (offline buffer) config changed but requires restart to take effect")
-	}
+	return sections
 }

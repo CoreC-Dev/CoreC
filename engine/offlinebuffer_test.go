@@ -1,13 +1,219 @@
 package engine
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/CoreC-Dev/CoreC/core"
 )
+
+func TestOfflineBufferOwnerHintsSurviveOnlyPendingSequences(t *testing.T) {
+	dir := t.TempDir()
+	ob, err := NewOfflineBuffer(dir, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	push := func(source string) {
+		t.Helper()
+		if err := ob.Push([]core.DataPoint{{Tag: source}}, source); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push("a")
+	push("b")
+	push("c")
+	if _, found := ob.owners[1]; found || len(ob.owners) != 2 || ob.EvictedCount() != 1 {
+		t.Fatal(ob.owners)
+	}
+	if err := ob.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ob, err = NewOfflineBuffer(dir, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ob.Close()
+	if len(ob.owners) != 0 {
+		t.Fatal("unexpected hints from previous process")
+	}
+	drain := func(source string, want int) {
+		t.Helper()
+		got, err := ob.Drain(source, func(batch []core.DataPoint) error {
+			if len(batch) != 1 || batch[0].Tag != source {
+				t.Fatalf("wrong owner: %s %+v", source, batch)
+			}
+			return nil
+		})
+		if err != nil || got != want {
+			t.Fatalf("drain %s: %d, %v", source, got, err)
+		}
+	}
+	drain("other", 0)
+	if ob.owners[2].source != "b" || ob.owners[3].source != "c" {
+		t.Fatal(ob.owners)
+	}
+	// Even a false positive cannot authorize foreign delivery.
+	hint := ob.owners[2]
+	hint.source = "c"
+	ob.owners[2] = hint
+	drain("c", 1)
+	if len(ob.owners) != 1 || ob.owners[2].source != "b" {
+		t.Fatal(ob.owners)
+	}
+	drain("b", 1)
+	if ob.Len() != 0 || len(ob.owners) != 0 || ob.DrainCount() != 2 {
+		t.Fatal(ob.owners)
+	}
+}
+
+func TestOfflineBufferDrainRestoredOwner(t *testing.T) {
+	dir := t.TempDir()
+	ob, err := NewOfflineBuffer(dir, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ob.Push([]core.DataPoint{{Tag: "renamed"}}, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ob.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ob, err = NewOfflineBuffer(dir, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ob.Close()
+	var got []string
+	publish := func(points []core.DataPoint) error {
+		for _, point := range points {
+			got = append(got, point.Tag)
+		}
+		return nil
+	}
+	if n, err := ob.Drain("b", publish); err != nil || n != 0 || len(got) != 0 {
+		t.Fatalf("foreign replay after restart: n=%d points=%v err=%v", n, got, err)
+	}
+	if err := ob.Push([]core.DataPoint{{Tag: "rewritten"}}, "a"); err != nil {
+		t.Fatal(err)
+	}
+
+	restoreForeignBatches(t, dir)
+	if n, err := ob.Drain("b", publish); err != nil || n != 2 || !slices.Equal(got, []string{"renamed", "rewritten"}) || ob.Len() != 0 {
+		t.Fatalf("restored replay: n=%d points=%v pending=%d err=%v", n, got, ob.Len(), err)
+	}
+}
+
+func restoreForeignBatches(t *testing.T, dir string) {
+	t.Helper()
+	// Restore both a recovered and a freshly pushed batch, preserving size and mtime.
+	for _, seq := range []uint64{1, 2} {
+		path := filepath.Join(dir, seqFileName(seq))
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := path
+		if seq == 1 {
+			dst += ".restore"
+		}
+		data = bytes.Replace(data, []byte(`"source":"a"`), []byte(`"source":"b"`), 1)
+		if err := os.WriteFile(dst, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(dst, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		if dst != path {
+			if err := os.Rename(dst, path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestOfflineBufferForeignReadErrorAndDeletion(t *testing.T) {
+	ob, err := NewOfflineBuffer(t.TempDir(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ob.Close()
+	if err := ob.Push([]core.DataPoint{{Tag: "pending"}}, "a"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(ob.dir, seqFileName(1))
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	publish := func([]core.DataPoint) error {
+		t.Fatal("unexpected publish")
+		return nil
+	}
+	if n, err := ob.Drain("b", publish); err == nil || n != 0 || ob.Len() != 1 {
+		t.Fatalf("unreadable entry: n=%d pending=%d err=%v", n, ob.Len(), err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := ob.Drain("b", publish); err != nil || n != 0 || ob.Len() != 0 || len(ob.owners) != 0 || ob.EvictedCount() != 0 {
+		t.Fatalf("missing entry: n=%d pending=%d hints=%v evicted=%d err=%v", n, ob.Len(), ob.owners, ob.EvictedCount(), err)
+	}
+}
+
+func TestOfflineBufferPartialReplayDuringEviction(t *testing.T) {
+	ob, err := NewOfflineBuffer(t.TempDir(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ob.Close()
+	if err := ob.Push([]core.DataPoint{{Tag: "acked"}, {Tag: "retry"}}, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ob.Push([]core.DataPoint{{Tag: "old"}}, "b"); err != nil {
+		t.Fatal(err)
+	}
+	n, err := ob.Drain("a", func([]core.DataPoint) error {
+		if err := ob.Push([]core.DataPoint{{Tag: "new"}}, "b"); err != nil {
+			t.Fatal(err)
+		}
+		return &core.BatchPublishError{Failed: []int{1}}
+	})
+	if n != 0 || err != nil || ob.EvictedCount() != 1 || ob.Len() != 2 {
+		t.Fatalf("partial replay: n=%d evicted=%d pending=%d err=%v", n, ob.EvictedCount(), ob.Len(), err)
+	}
+	data, err := os.ReadFile(filepath.Join(ob.dir, seqFileName(1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hint := ob.owners[1]; hint.source != "a" || hint.digest != sha256.Sum256(data) {
+		t.Fatalf("stale hint after partial replay: %+v", hint)
+	}
+	drain := func(source, tag string) {
+		t.Helper()
+		n, err := ob.Drain(source, func(batch []core.DataPoint) error {
+			if len(batch) != 1 || batch[0].Tag != tag {
+				t.Fatalf("%s: got %v, want %s", source, batch, tag)
+			}
+			return nil
+		})
+		if n != 1 || err != nil {
+			t.Fatalf("drain %s: n=%d err=%v", source, n, err)
+		}
+	}
+	drain("b", "new")
+	drain("a", "retry")
+}
 
 func TestOfflineBufferPushDrain(t *testing.T) {
 	dir := t.TempDir()

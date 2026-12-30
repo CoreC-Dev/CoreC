@@ -145,35 +145,3 @@ func (r *batcherRetryPolicy) finish(ctx context.Context, total int, pending []co
 	r.route.record(core.DeliveryDropped, len(pending))
 	return false
 }
-
-// OfflineBufferPending returns the number of batches currently held in this
-// batcher's offline buffer awaiting replay. It returns 0 when no offline
-// buffer is configured. The value is a point-in-time gauge suitable for
-// Prometheus exposure (corec_offline_buffer_pending). It delegates to the
-// shared OfflineBuffer, which takes its own lock, so it is safe for
-// concurrent use.
-func (b *transportBatcher) OfflineBufferPending() int {
-	if b.offlineBuffer == nil {
-		return 0
-	}
-	return b.offlineBuffer.Len()
-}
-
-// OfflineBufferDrained returns the total number of batches this batcher's
-// offline buffer has successfully replayed since startup. It returns 0 when
-// no offline buffer is configured. The value is a monotonically increasing
-// counter suitable for Prometheus exposure (corec_offline_buffer_drained_total).
-func (b *transportBatcher) OfflineBufferDrained() uint64 {
-	if b.offlineBuffer == nil {
-		return 0
-	}
-	return b.offlineBuffer.DrainCount()
-}
-
-// OfflineBufferPushed returns the total number of batches this batcher has
-// persisted to the offline buffer after retries were exhausted. It is a
-// per-batcher counter; the engine sums these across batchers via
-// OfflineBufferStats for Prometheus exposure (corec_offline_buffer_pushed_total).
-func (b *transportBatcher) OfflineBufferPushed() uint64 {
-	return b.retry.offlineBufferPushes.Load()
-}

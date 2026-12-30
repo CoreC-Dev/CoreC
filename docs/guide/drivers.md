@@ -114,7 +114,7 @@ type DriverCapabilities struct {
 
 ```yaml
 tags:
-  - name: temperature        # 测点名（全局唯一标识，用于规则匹配与 API 查询）
+  - name: temperature        # 驱动内的测点名，跨驱动同名时使用限定引用
     address: "40001"         # 协议地址（格式因驱动而异）
     type: float32            # 数据类型
     group: sensors           # 分组（用于规则匹配与主题渲染）

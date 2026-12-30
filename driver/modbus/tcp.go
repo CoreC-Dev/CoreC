@@ -2,27 +2,19 @@ package modbus
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 
-	"github.com/CoreC-Dev/CoreC/common/util"
 	"github.com/CoreC-Dev/CoreC/core"
-	mb "github.com/simonvetter/modbus"
 )
 
 // ModbusTCPDriver implements core.Driver for Modbus TCP protocol.
 type ModbusTCPDriver struct {
 	modbusBase
-	host string
-	port int
 }
 
 // NewModbusTCPDriver creates a new Modbus TCP driver from configuration.
 func NewModbusTCPDriver(config core.DriverConfig) (core.Driver, error) {
-	d := &ModbusTCPDriver{
-		tags:  make(map[string]core.TagConfig),
-		addrs: make(map[string]addrInfo),
-	}
+	d := &ModbusTCPDriver{}
 	d.SetInitFunc(d.Init)
 	d.SetConnectFunc(d.connect)
 	return d, nil
@@ -32,17 +24,7 @@ func (d *ModbusTCPDriver) Init(ctx context.Context, config core.DriverConfig) er
 	d.Lock()
 	defer d.Unlock()
 
-	settings := config.Settings
-
-	if host, ok := settings["host"].(string); ok {
-		d.host = host
-	} else {
-		return fmt.Errorf("modbus-tcp: host is required")
-	}
-
-	d.port = util.GetIntSetting(settings, "port", 502)
-
-	if err := d.initCommon("modbus-tcp", settings, config); err != nil {
+	if err := d.initCommon("modbus-tcp", config); err != nil {
 		return err
 	}
 
@@ -51,16 +33,12 @@ func (d *ModbusTCPDriver) Init(ctx context.Context, config core.DriverConfig) er
 		"host", d.host,
 		"port", d.port,
 		"slave-id", d.slaveID,
-		"tags", len(d.tags),
+		"tags", len(d.index.tags),
 	)
 
 	return nil
 }
 
 func (d *ModbusTCPDriver) connect() error {
-	return d.openClient(&mb.ClientConfiguration{
-		URL:     fmt.Sprintf("tcp://%s:%d", d.host, d.port),
-		Speed:   1,
-		Timeout: d.timeout,
-	})
+	return d.openClient(d.networkClientConfig("tcp"))
 }

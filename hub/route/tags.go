@@ -13,12 +13,8 @@ import (
 	"github.com/CoreC-Dev/CoreC/core"
 )
 
-// annotateStaleness returns a new map with the IsStale flag set on
-// DataPoints whose Timestamp is older than now - threshold. If the
-// threshold is 0 (disabled), the original map is returned unchanged.
-// A new map is always allocated when annotation is active to avoid
-// mutating the shared cache snapshot (which would race with concurrent
-// API calls).
+// annotateStaleness copies non-empty snapshots when annotation is enabled.
+// The cache may share a snapshot across concurrent requests.
 func annotateStaleness(tags map[string]core.DataPoint, threshold time.Duration) map[string]core.DataPoint {
 	if threshold <= 0 || len(tags) == 0 {
 		return tags
@@ -35,24 +31,13 @@ func annotateStaleness(tags map[string]core.DataPoint, threshold time.Duration) 
 	return result
 }
 
-// getAllTags snapshots the engine once so both reads observe the same
-// engine instance.
+// getAllTags reads values and the staleness threshold from the same engine instance.
 func getAllTags(w http.ResponseWriter, r *http.Request) {
 	e := getEngine()
 	var da core.DataAccessor = e
 	var sp core.StatsProvider = e
-	tags := annotateStaleness(da.LatestValues(""), sp.StaleThreshold())
-
-	// Server-side filtering: ?driver= serves one driver (the per-driver
-	// snapshot path); ?tag= matches substrings across the flattened
-	// view; ?prefix= matches tag-name prefixes.
 	q := r.URL.Query()
-	if d := q.Get("driver"); d != "" {
-		tags = da.LatestValues(d)
-		if tags != nil {
-			tags = annotateStaleness(tags, sp.StaleThreshold())
-		}
-	}
+	tags := annotateStaleness(da.LatestValues(q.Get("driver")), sp.StaleThreshold())
 	if p := q.Get("prefix"); p != "" {
 		filtered := make(map[string]core.DataPoint, len(tags))
 		for k := range tags {
@@ -71,41 +56,13 @@ func getAllTags(w http.ResponseWriter, r *http.Request) {
 		}
 		tags = filtered
 	}
-	render(w, r, http.StatusOK, map[string]any{"tags": tags})
-}
-
-// requireWriteCommandType enforces the documented contract that every
-// write command names its value type. WriteCommand.Type is a plain
-// DataType with zero value TypeBool, and DataType.UnmarshalJSON only
-// runs when the field is present — so a hand-written payload without a
-// "type" key decodes as TypeBool and silently writes a bool to the PLC,
-// corrupting the register instead of rejecting the request. The check
-// is enforced at the API boundary only; the MQTT command path keeps
-// lenient decoding.
-func requireWriteCommandType(raw []byte) error {
-	var probe map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &probe); err != nil {
-		return err
-	}
-	if _, ok := probe["type"]; !ok {
-		return fmt.Errorf(`"type" is required (one of: bool, int8, int16, int32, int64, uint8, uint16, uint32, uint64, float32, float64, string, bytes) — an omitted type would silently write a bool value`)
-	}
-	return nil
+	render(w, r, http.StatusOK, map[string]any{"tags": tags, "complete": false})
 }
 
 func writeTag(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(limitedBody(r).Body)
 	if err != nil {
 		renderInternalError(w, r, err)
-		return
-	}
-	if err := requireWriteCommandType(body); err != nil {
-		slog.Info("tag write rejected",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"remote", r.RemoteAddr,
-			"error", err)
-		renderError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 	var cmd core.WriteCommand
@@ -147,12 +104,16 @@ func writeTag(w http.ResponseWriter, r *http.Request) {
 			"remote", r.RemoteAddr,
 			"error", err)
 		switch {
+		case res != nil && res.OutcomeUnknown:
+			renderInternalError(w, r, err)
+		case errors.Is(err, core.ErrWriteRouteChanged):
+			renderError(w, r, http.StatusPreconditionFailed, core.ErrWriteRouteChanged.Error())
 		case errors.Is(err, core.ErrWritePaced):
 			// The command is valid; the device is busy. Tell the client to
 			// back off rather than treating it as a malformed request.
 			w.Header().Set("Retry-After", "1")
 			renderError(w, r, http.StatusTooManyRequests, errMsg)
-		case strings.Contains(errMsg, "not found"), strings.Contains(errMsg, "not connected"),
+		case errors.Is(err, core.ErrInvalidWrite), strings.Contains(errMsg, "not found"), strings.Contains(errMsg, "not connected"),
 			strings.Contains(errMsg, "read-only"):
 			renderError(w, r, http.StatusBadRequest, errMsg)
 		default:
@@ -161,10 +122,19 @@ func writeTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Audit the accepted write. The value is intentionally NOT logged —
-	// it may carry process-sensitive data. Driver/tag names are safe and
-	// let an operator trace which point was written.
-	slog.Info("tag written",
+	if res == nil {
+		renderInternalError(w, r, errors.New("write returned no result"))
+		return
+	}
+	// The driver can refuse an individual write without returning a Go
+	// error. Report its outcome, never the process-sensitive value.
+	message := "tag written"
+	if res.OutcomeUnknown {
+		message = "tag write outcome unknown"
+	} else if !res.Success {
+		message = "tag write refused"
+	}
+	slog.Info(message,
 		"method", r.Method,
 		"path", r.URL.Path,
 		"driver", cmd.Driver,
@@ -172,36 +142,39 @@ func writeTag(w http.ResponseWriter, r *http.Request) {
 		"success", res.Success,
 		"remote", r.RemoteAddr)
 
-	render(w, r, http.StatusOK, res)
+	result := *res
+	result.RequestID = cmd.RequestID
+	render(w, r, http.StatusOK, result)
 }
 
-// getFailedWrites returns dead-lettered write commands. By default it
-// serves the engine's dead letter queue — commands that exhausted all
-// retries against the device. With ?source=ingress it instead serves
+// getFailedWrites returns dead-lettered transport commands. The default
+// source is the engine queue. With ?source=ingress it instead serves
 // commands dropped at transport ingress (e.g. an MQTT command arriving
 // while the command channel was full), which the transports keep in
 // their own bounded stores (a drop counter alone gives no queryable
 // detail of what was dropped and why).
 func getFailedWrites(w http.ResponseWriter, r *http.Request) {
-	entries, err := deadLetterEntriesForSource(r)
+	eng := getEngine()
+	entries, err := deadLetterEntriesForSource(eng, r)
 	if err != nil {
 		renderError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	render(w, r, http.StatusOK, map[string]any{
-		"failed_writes": entries,
-		"count":         len(entries),
-	})
-}
-
-// batchWriteRequest is the body of POST /write/batch: a list of
-// WriteCommands. Commands run sequentially and each
-// carries its own outcome — a partial failure never aborts the rest
-// and every attempt lands in the audit history and (on exhaustion)
-// the dead letter queue, exactly like single writes.
-type batchWriteRequest struct {
-	Writes []core.WriteCommand `json:"writes"`
+	q := r.URL.Query()
+	driver, tag := q.Get("driver"), q.Get("tag")
+	filtered := make([]core.DeadLetterEntry, 0, len(entries))
+	for i := range entries {
+		cmd := &entries[i].Command
+		if (driver == "" || cmd.Driver == driver) && (tag == "" || cmd.Tag == tag) {
+			filtered = append(filtered, entries[i])
+		}
+	}
+	response := map[string]any{"failed_writes": filtered, "count": len(filtered)}
+	if p, ok := eng.(core.CommandRetryProvider); ok {
+		response["command_retry_count"] = p.CommandRetryCount()
+	}
+	render(w, r, http.StatusOK, response)
 }
 
 // batchWrite executes a list of write commands one by one. The response
@@ -213,23 +186,11 @@ func batchWrite(w http.ResponseWriter, r *http.Request) {
 		renderInternalError(w, r, err)
 		return
 	}
-	// Same type-presence contract as single writes, per element: probe
-	// the raw JSON first so a missing "type" key is a 400 at the
-	// boundary instead of a silent bool write on the PLC.
-	var probe struct {
+	// Decode every element before dispatch. A malformed command must not
+	// trigger a partially executed batch.
+	var req struct {
 		Writes []json.RawMessage `json:"writes"`
 	}
-	if err := json.Unmarshal(body, &probe); err != nil {
-		renderError(w, r, http.StatusBadRequest, err.Error())
-		return
-	}
-	for i, raw := range probe.Writes {
-		if err := requireWriteCommandType(raw); err != nil {
-			renderError(w, r, http.StatusBadRequest, fmt.Sprintf("writes[%d]: %s", i, err))
-			return
-		}
-	}
-	var req batchWriteRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		renderError(w, r, http.StatusBadRequest, err.Error())
 		return
@@ -245,30 +206,39 @@ func batchWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	commands := make([]core.WriteCommand, len(req.Writes))
+	for i, raw := range req.Writes {
+		if err := json.Unmarshal(raw, &commands[i]); err != nil {
+			renderError(w, r, http.StatusBadRequest, fmt.Sprintf("writes[%d]: %s", i, err))
+			return
+		}
+	}
 	var da core.DataAccessor = getEngine()
-	results := make([]core.WriteResult, len(req.Writes))
+	results := make([]core.WriteResult, len(commands))
 	succeeded := 0
-	for i, cmd := range req.Writes {
+	for i := range commands {
+		cmd := commands[i]
+		// Neither provenance field may come from the decoded batch item.
 		cmd.Source = "api-batch"
 		cmd.Remote = r.RemoteAddr
 		res, err := da.WriteTag(r.Context(), cmd)
 		switch {
 		case err != nil:
-			results[i] = core.WriteResult{Success: false, Error: err.Error()}
+			results[i] = core.WriteResult{Error: err.Error(), OutcomeUnknown: res != nil && res.OutcomeUnknown}
 		case res != nil:
 			results[i] = *res
 			if res.Success {
 				succeeded++
 			}
 		default:
-			results[i] = core.WriteResult{Success: false, Error: "no result returned"}
+			results[i] = core.WriteResult{Error: "no result returned", OutcomeUnknown: true}
 		}
+		results[i].RequestID = cmd.RequestID
 	}
 
 	status := http.StatusOK
 	if succeeded == 0 {
-		// Every command failed: 422 signals "well-formed request,
-		// device-level rejection" distinctly from a 2xx partial.
+		// No confirmed item. Each result distinguishes a refusal from a missing ACK.
 		status = http.StatusUnprocessableEntity
 	}
 	render(w, r, status, map[string]any{
@@ -283,13 +253,13 @@ func batchWrite(w http.ResponseWriter, r *http.Request) {
 // StatsProvider role; source=ingress type-asserts the optional
 // IngressDeadLetterProvider role. Unknown source values are rejected
 // rather than silently falling back to the engine queue.
-func deadLetterEntriesForSource(r *http.Request) ([]core.DeadLetterEntry, error) {
+func deadLetterEntriesForSource(eng core.Engine, r *http.Request) ([]core.DeadLetterEntry, error) {
 	switch source := r.URL.Query().Get("source"); source {
 	case "", "engine":
-		var sp core.StatsProvider = getEngine()
+		var sp core.StatsProvider = eng
 		return sp.DeadLetterEntries(), nil
 	case "ingress":
-		if provider, ok := getEngine().(core.IngressDeadLetterProvider); ok && provider != nil {
+		if provider, ok := eng.(core.IngressDeadLetterProvider); ok && provider != nil {
 			return provider.IngressDeadLetters(), nil
 		}
 		// Engine without ingress dead-letter support: an empty list,

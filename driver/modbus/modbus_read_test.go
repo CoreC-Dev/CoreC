@@ -17,16 +17,7 @@ import (
 func TestReadBatchNilClientErrors(t *testing.T) {
 	b := &modbusBase{}
 	batch := readBatch{area: areaHoldingRegister, start: 0, qty: 2}
-	reqs := []batchTagReq{{
-		name:      "t",
-		cfg:       core.TagConfig{Name: "t", Address: "40001", Type: "uint16"},
-		ai:        addrInfo{addr: 0, area: areaHoldingRegister},
-		dt:        core.TypeUint16,
-		qty:       1,
-		batchable: true,
-	}}
-
-	_, err := b.readBatch(nil, batch, reqs)
+	err := b.readBatch(nil, batch, nil, nil)
 	if err == nil {
 		t.Fatal("nil client must return an error, not dereference nil")
 	}
@@ -34,20 +25,10 @@ func TestReadBatchNilClientErrors(t *testing.T) {
 		t.Errorf("nil-client error must be connection-class for retry handling, got: %v", err)
 	}
 
-	// readBatchWithRetry must also surface it (and keep the nil client
-	// visible to the caller so performBatchReads can abort batching).
-	ctx := context.Background()
-	_, refreshed, err := b.readBatchWithRetry(ctx, nil, batch, reqs)
-	if err == nil || refreshed != nil {
-		t.Errorf("retry path with nil client: err=%v refreshed=%v, want connection error + nil client", err, refreshed)
-	}
+	checkNilRetry(t, b)
 }
 
-// TestReadTagNilClientErrors pins the per-tag sibling of the batch-path
-// nil guard: when performBatchReads aborts on a lost
-// connection and returns a nil refreshed client, Phase 3's fallback calls
-// readTag(nil, ...) — whose first dereference would SIGSEGV and crash
-// the engine. Both paths need their own guard.
+// TestReadTagNilClientErrors pins the corresponding per-tag fallback guard.
 func TestReadTagNilClientErrors(t *testing.T) {
 	b := &modbusBase{}
 	ai := addrInfo{addr: 0, area: areaHoldingRegister}
@@ -60,16 +41,14 @@ func TestReadTagNilClientErrors(t *testing.T) {
 		t.Errorf("nil-client error must be connection-class, got: %v", err)
 	}
 
-	// And the retry wrapper must surface it without panicking on the
-	// first attempt (the refresh path already checks nil; this is the
-	// pre-refresh attempt).
-	ctx := context.Background()
-	req := batchTagReq{name: "t", ai: ai, dt: core.TypeFloat32, cfg: core.TagConfig{Name: "t", Address: "40001", Type: "float32"}}
-	_, refreshed, _, err := b.readTagWithRetry(ctx, nil, req, "t")
-	if err == nil {
-		t.Fatal("readTagWithRetry(nil) must error")
-	}
-	if refreshed != nil {
-		t.Errorf("refreshed client = %v, want nil", refreshed)
+	checkNilRetry(t, b)
+}
+
+func checkNilRetry(t *testing.T, b *modbusBase) {
+	t.Helper()
+	cycle := modbusReadCycle{base: b, index: &modbusReadIndex{}}
+	err := cycle.retry(context.Background(), nil)
+	if !util.IsConnectionError(err) || cycle.client != nil {
+		t.Errorf("nil retry: err=%v client=%v", err, cycle.client)
 	}
 }

@@ -99,7 +99,7 @@ func New() core.Engine {
 	e.transportMgr.routes = make(map[string]*deliveryRoute)
 	e.transportMgr.transportCancels = make(map[string]context.CancelFunc)
 	e.transportMgr.batchers = make(map[string]*transportBatcher)
-	e.driverReg.tagGroups = make(map[string]map[string]string)
+	e.driverReg.tagIndexes = make(map[string]installedTags)
 	e.ruleSet.ruleEngine = rule.NewEngine()
 	e.processing.cache = NewLatestCache()
 	e.processing.numWorkers = runtime.NumCPU()
@@ -108,12 +108,13 @@ func New() core.Engine {
 	e.lifecycle.errorThrottleWin = core.DefaultErrorThrottleWindow
 	e.lifecycle.defaultTagInterval = core.DefaultTagInterval
 	e.processing.badQualityPolicy = badQualityPublish
-	e.writes.writeRetryCount = 3
+	e.writes.writeRetryCount = defaultWriteRetryCount
 	e.writes.commandConcurrency = core.DefaultCommandConcurrency
 	e.processing.numHighPriorityWorkers = core.DefaultHighPriorityWorkers
 	e.writes.deadLetters.maxLen = core.DefaultDeadLetterMaxLen
 	e.driverReg.tagFileWatchers = make(map[string]*tagFileWatcher)
 	e.driverReg.driverConfigs = make(map[string]core.DriverConfig)
+	e.driverReg.writeRevisions = make(map[string]string)
 	e.stats.readRate = metrics.NewRateWindow()
 	e.stats.labeled = newLabeledLatencyStore()
 	e.stats.driverMetrics = metrics.NewRegistry()

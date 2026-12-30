@@ -132,8 +132,9 @@ func (p *FileProvider) reloadLoop() {
 func (p *FileProvider) Match(point core.DataPoint) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	var ctx matchContext
 	for _, m := range p.matchers {
-		if m.eval(point) {
+		if ctx.eval(&point, m) {
 			return true
 		}
 	}

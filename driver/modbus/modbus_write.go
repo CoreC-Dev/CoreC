@@ -2,6 +2,7 @@ package modbus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/CoreC-Dev/CoreC/common/util"
@@ -15,22 +16,19 @@ func (b *modbusBase) Write(ctx context.Context, commands []core.WriteCommand) ([
 	// accessor — a self-locking GetState() here would wedge identically
 	// when an error-path writer queues between the two acquisitions.
 	b.RLock()
-	client := b.client
-	state := b.GetStateLocked()
+	client, index := b.client, b.index
+	state, name := b.GetStateLocked(), b.Name()
 	b.RUnlock()
 
 	if state != core.StateConnected || client == nil {
-		return nil, fmt.Errorf("driver %s is not connected", b.Name())
+		return nil, fmt.Errorf("driver %s is not connected", name)
 	}
 
 	results := make([]core.WriteResult, len(commands))
-	for i, cmd := range commands {
-		b.RLock()
-		ai, ok := b.addrs[cmd.Tag]
-		cfg := b.tags[cmd.Tag]
-		b.RUnlock()
-
-		if !ok {
+	for i := range commands {
+		cmd := commands[i]
+		tag := index.tags[cmd.Tag]
+		if tag == nil {
 			results[i] = core.WriteResult{
 				Success: false,
 				Error:   fmt.Sprintf("tag not found: %s", cmd.Tag),
@@ -39,6 +37,7 @@ func (b *modbusBase) Write(ctx context.Context, commands []core.WriteCommand) ([
 		}
 
 		// Reject writes to read-only areas (discrete inputs and input registers)
+		ai := tag.ai
 		if ai.area == areaDiscreteInput || ai.area == areaInputRegister {
 			results[i] = core.WriteResult{
 				Success: false,
@@ -51,19 +50,24 @@ func (b *modbusBase) Write(ctx context.Context, commands []core.WriteCommand) ([
 		// representation unless the command explicitly requests a raw
 		// write (reads apply raw×scale+offset, so
 		// an un-inverted write lands off by the scale factor).
-		cmd.Value = driverbase.WriteValueForTag(cmd, cfg)
+		cmd.Value = driverbase.WriteValueForTag(cmd, core.TagConfig{Scale: tag.scale, Offset: tag.offset})
 
-		err := b.writeTag(client, ai, cmd)
+		var dispatched bool
+		err := b.exchange(ctx, index, client, func() error {
+			var writeErr error
+			dispatched, writeErr = b.writeTag(client, ai, cmd)
+			return writeErr
+		})
 		if err != nil {
 			b.RecordError()
 			b.recordException(err)
-			results[i] = core.WriteResult{Success: false, Error: err.Error()}
+			results[i] = core.WriteResult{Error: err.Error(), OutcomeUnknown: dispatched && !modbusWriteRefused(err)}
 			b.Logger().Error("modbus write failed", "tag", cmd.Tag, "error", err)
 			// Connection-class write failures tear the connection down
 			// for reconnection, mirroring the Read path. The
 			// handleConnLostIfCurrent guard keeps a stale client from
 			// tearing down a connection that has already been replaced.
-			if util.IsConnectionError(err) {
+			if dispatched && modbusConnectionError(err) {
 				b.handleConnLostIfCurrent(client)
 			}
 		} else {
@@ -74,7 +78,23 @@ func (b *modbusBase) Write(ctx context.Context, commands []core.WriteCommand) ([
 	return results, nil
 }
 
-func (b *modbusBase) writeTag(client *mb.ModbusClient, ai addrInfo, cmd core.WriteCommand) error {
+// An acknowledgement of deferred processing or a silent gateway target
+// does not establish that the write was refused.
+func modbusWriteRefused(err error) bool {
+	var exception mb.Error
+	if !errors.As(err, &exception) {
+		return false
+	}
+	switch exception {
+	case mb.ErrIllegalFunction, mb.ErrIllegalDataAddress, mb.ErrIllegalDataValue,
+		mb.ErrServerDeviceFailure, mb.ErrServerDeviceBusy, mb.ErrMemoryParityError,
+		mb.ErrGWPathUnavailable, mb.ErrUnexpectedParameters, mb.ErrConfigurationError:
+		return true
+	}
+	return false
+}
+
+func (b *modbusBase) writeTag(client modbusClient, ai addrInfo, cmd core.WriteCommand) (dispatched bool, err error) {
 	// Coils (0xxxx) and discrete inputs (1xxxx) are single-bit areas. Only
 	// bool writes are meaningful there; any other type would be routed to a
 	// holding-register write via WriteRegister/WriteRegisters, silently writing
@@ -82,38 +102,38 @@ func (b *modbusBase) writeTag(client *mb.ModbusClient, ai addrInfo, cmd core.Wri
 	// (Discrete inputs are also rejected as read-only in Write(); this guard
 	// covers the coil case and any direct writeTag caller.)
 	if (ai.area == areaCoil || ai.area == areaDiscreteInput) && cmd.Type != core.TypeBool {
-		return fmt.Errorf("tag %s: type %s is not supported on %s area (only bool is supported on coil/discrete-input areas)", cmd.Tag, cmd.Type, areaName(ai.area))
+		return false, fmt.Errorf("tag %s: type %s is not supported on %s area (only bool is supported on coil/discrete-input areas)", cmd.Tag, cmd.Type, areaName(ai.area))
 	}
 
 	switch cmd.Type {
 	case core.TypeBool:
 		val, ok := cmd.Value.(bool)
 		if !ok {
-			return fmt.Errorf("expected bool value for tag %s", cmd.Tag)
+			return false, fmt.Errorf("expected bool value for tag %s", cmd.Tag)
 		}
 		if ai.area == areaCoil {
-			return client.WriteCoil(ai.addr, val)
+			return true, client.WriteCoil(ai.addr, val)
 		}
 		var regVal uint16
 		if val {
 			regVal = 1
 		}
-		return client.WriteRegister(ai.addr, regVal)
+		return true, client.WriteRegister(ai.addr, regVal)
 
 	case core.TypeUint16, core.TypeInt16:
 		val := util.ToUint16(cmd.Value)
-		return client.WriteRegister(ai.addr, val)
+		return true, client.WriteRegister(ai.addr, val)
 
 	case core.TypeFloat32:
 		val := util.ToFloat32(cmd.Value)
-		return client.WriteFloat32(ai.addr, val)
+		return true, client.WriteFloat32(ai.addr, val)
 
 	case core.TypeUint32, core.TypeInt32:
 		val := util.ToUint32(cmd.Value)
 		regs := []uint16{uint16(val >> 16), uint16(val & 0xFFFF)}
-		return client.WriteRegisters(ai.addr, regs)
+		return true, client.WriteRegisters(ai.addr, regs)
 
 	default:
-		return fmt.Errorf("unsupported write type: %s", cmd.Type)
+		return false, fmt.Errorf("unsupported write type: %s", cmd.Type)
 	}
 }

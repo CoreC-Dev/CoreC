@@ -1,12 +1,12 @@
 # CoreC Configuration Example
 # Active content: minimal bootstrap config (global.api only; CoreC starts in idle mode).
 # Commented blocks: full example config — drivers/transports/rules and variants, derived tags, notify. Uncomment any block to enable it.
-# Start: COREC_API_SECRET=change-me-please ./corec -c config.example.yaml
+# First run (Bash): secret=$(openssl rand -hex 32) && export COREC_API_SECRET="$secret"
+# Check first: ./corec -check -c config.example.yaml && ./corec -c config.example.yaml
 
 # --- Environment Variable Substitution ---
-# Any ${ENV_VAR} placeholder in the YAML (including tags-file contents)
-# is replaced with the value of the matching environment variable before
-# YAML parsing. This keeps secrets out of config files:
+# A ${ENV_VAR} placeholder in a YAML value (including tags-file contents)
+# reads the matching environment variable. This keeps secrets out of files:
 #
 #   secret: ${COREC_API_SECRET}
 #   password: ${MQTT_PASSWORD}
@@ -14,8 +14,9 @@
 #
 # Rules:
 #   - Variable names must match [A-Za-z_][A-Za-z0-9_]*.
-#   - Unset variables are left as-is (the literal ${...} string survives),
-#     making misconfigurations visible at startup.
+#   - Unset variables remain literal in ordinary fields. Credentials such
+#     as api.secret and passwords require non-empty, resolved variables
+#     and preserve the exact string, including leading zeros.
 #   - Substitution is tree-based (parse → expand → re-marshal): the YAML
 #     is parsed into a tree, ${...} placeholders in leaf values are
 #     expanded, then re-marshaled. Env values are escaped through the
@@ -42,8 +43,8 @@ global:
   ## log-format: "text" (default, human-readable) or "json" (structured, for log aggregators like ELK/Loki)
   # log-format: json
   api:
-    listen: 0.0.0.0:9090
-    secret: ${COREC_API_SECRET}    # use env var; or "corec-secret-token" for local dev
+    listen: 127.0.0.1:9090
+    secret: ${COREC_API_SECRET}    # set a random secret in the process environment
     ## TLS (optional): uncomment to enable HTTPS
     # tls-cert: /path/to/cert.pem
     # tls-key: /path/to/key.pem

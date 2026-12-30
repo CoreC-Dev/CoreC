@@ -357,8 +357,9 @@ GET /diagnostics/snapshot?driver=plc2&since=2026-11-29T04:00:00Z&include=driver_
       "id": "ev-1",
       "kind": "driver_status",
       "subject": "plc2",
+      "scope": "target",
       "captured_at": "2026-11-29T05:00:00Z",
-      "values": { "state": "error", "has_error": true, "error_count": 12 }
+      "values": { "state": "error", "paused": false, "has_error": true, "error_count": 12 }
     }
   ],
   "unavailable": [{ "kind": "alerts", "reason": "engine does not implement AlertProvider" }],
@@ -371,7 +372,8 @@ GET /diagnostics/snapshot?driver=plc2&since=2026-11-29T04:00:00Z&include=driver_
 | `captured_at` | 快照生成时刻（UTC）；同一快照内所有 `evidence[].captured_at` 相同 |
 | `window` | 请求给出的观察窗口，未给则省略 |
 | `subjects` | 本次涉及的实体（驱动/传输/点位），供 UI 与模型对齐主体 |
-| `evidence[]` | 证据条目：`id`、`kind`、`subject`、`values` |
+| `evidence[]` | 证据条目：`id`、`kind`、`subject`、`values`；`scope` 区分请求对象 `target`、有明确关系的对象 `related`（另见 `relation`）及全实例 `instance`。引用 ID 不证明解读正确 |
+| `tag_values_complete` | 收集点位时返回，指所选范围内的缓存枚举是否完整。按名称索引的旧缓存、截断的点位记录不能证明设备唯一；完整不表示实时、质量良好或设备在线 |
 | `unavailable[]` | **未能收集**的证据及原因。缺失是显式事实，不是空数组 |
 | `truncated` / `truncated_note` | 触达条数上限时为 `true`，并说明裁掉了什么 |
 
@@ -379,7 +381,10 @@ GET /diagnostics/snapshot?driver=plc2&since=2026-11-29T04:00:00Z&include=driver_
 
 - 证据总数上限 400 条、单条证据与完整响应均有字节上限；字段形状、条数或字节触限时设置 `truncated=true` 并给出原因。
 - 引擎未实现的可选角色（如告警、写入审计、调度健康、延迟直方图）写入 `unavailable`，请求仍返回 `200`；`logs` 始终报告无保留历史快照。
-- 规则证据只包含规则索引、优先级、启用状态与计数，不导出名称、表达式或目标等自由文本。
+- 快照固定同一个引擎实例，不保证各次读取原子一致。连接状态与调度状态独立；`paused` 缺失时暂停状态未知，不能推断暂停开始时间。
+- 标签值保留 `driver`、`device`、`tag`、类型、质量与采样时间；超出 JavaScript 安全整数范围的 64 位整数使用十进制字符串及对应的 `字段名_encoding: decimal` 标记。
+- 告警历史的 `active_now` 按告警键判定；写入历史中 `outcome_unknown` 优先于 `success`，可用 `request_id` 关联记录，不能据此保证幂等。
+- 规则证据只包含规则索引、优先级、启用状态与计数，不导出名称、表达式或目标等自由文本。按传输查询时，`rule_target` 只说明规则指向该传输，不证明数据已送达。
 - 时间格式非法、`until` 早于 `since`、`limit` 非正整数、`include` 含未知类型 → `400`。
 - 快照不返回任何配置凭据；需要配置结构请用 `GET /configs/projection`。
 

@@ -448,6 +448,7 @@ rules:
 // full-example blocks are commented out and can be uncommented by the operator.
 // An empty/API-only config is a valid, runnable startup state (idle mode).
 func TestLoadExampleConfig(t *testing.T) {
+	t.Setenv("COREC_API_SECRET", "test-api-secret")
 	cfg, err := Load("../config.example.yaml")
 	if err != nil {
 		t.Fatalf("config.example.yaml must load successfully, got: %v", err)
@@ -462,9 +463,8 @@ func TestLoadExampleConfig(t *testing.T) {
 	if len(cfg.Rules) != 0 {
 		t.Fatalf("expected no rules in minimal example config, got %d", len(cfg.Rules))
 	}
-	// Must expose the Dashboard API.
-	if cfg.Global.API.Listen == "" {
-		t.Fatal("expected global.api.listen to be set in minimal example config")
+	if cfg.Global.API.Listen != "127.0.0.1:9090" || cfg.Global.API.Secret != "test-api-secret" {
+		t.Fatal("expected a loopback-only API using the configured environment secret")
 	}
 }
 

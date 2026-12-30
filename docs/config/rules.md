@@ -79,7 +79,7 @@ rules:
 
 | 取值 | 含义 |
 | --- | --- |
-| `ALL` | 匹配所有数据点，常用于兜底规则 |
+| `ALL` | 单独使用，匹配所有数据点。限定范围时直接写 `driver == 'plc'`，不要写 `ALL && driver == 'plc'`；未定义的字段在编译时被拒绝 |
 | `RULE-SET:name` | 委托给名为 `name` 的外部规则提供者（`rule-providers`）匹配 |
 | `SUB-RULE:name` | 委托给名为 `name` 的子规则组（`rule-groups`）匹配 |
 
