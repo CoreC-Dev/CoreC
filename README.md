@@ -38,14 +38,38 @@
 
 ## 快速上手
 
+先在本机启动一个空实例，不需要 PLC、Dashboard 或消息服务器。已[安装](docs/guide/installation.md) `corec` 可跳过构建：
+
 ```bash
 git clone https://github.com/CoreC-Dev/CoreC.git
 cd CoreC
 go build -o corec ./cmd/corec
-COREC_API_SECRET=change-me-please ./corec -c config.example.yaml
 ```
 
-最小配置示例见 [`config.example.yaml`](config.example.yaml)；完整步骤见 [快速上手指南](docs/guide/quickstart.md)，构建与部署方式见 [安装指南](docs/guide/installation.md)。
+在工作目录**新建** `config.yaml`，不要覆盖已有文件。只启用回环地址上的管理 API：
+
+```yaml
+global:
+  api:
+    listen: 127.0.0.1:9090
+    secret: ${COREC_API_SECRET}
+```
+
+在同一个 Bash 终端生成临时密钥，检查通过后才启动（需 OpenSSL）：
+
+```bash
+COREC_API_SECRET=$(openssl rand -hex 32) && export COREC_API_SECRET &&
+  ./corec -check -c config.yaml &&
+  ./corec -c config.yaml
+```
+
+`-check` 只做静态校验，不启动服务、不改文件。密钥引用缺失时按提示设置对应环境变量；空实例提示没有数据源和传输是正常的。看到 `CoreC is running` 后，在另一终端验证：
+
+```bash
+curl -q --noproxy '*' -fsS --max-time 5 http://127.0.0.1:9090/healthz/ready
+```
+
+`{"status":"ready"}` 表示引擎就绪，不代表已有采样。按 Ctrl+C 停止空实例，保留原终端。按[快速上手](docs/guide/quickstart.md)接入本机只读模拟点或获准访问的设备，核对两次采样的质量、时间和值。更多配置见 [`config.example.yaml`](config.example.yaml)。
 
 ## 文档
 

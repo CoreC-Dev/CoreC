@@ -97,6 +97,7 @@ check_section "AGENTS.md" "硬性约束（不可违反）"
 check_section "AGENTS.md" "常用命令"
 check_section "AGENTS.md" "目录地图"
 check_section "AGENTS.md" "工作方式"
+node scripts/agent.mjs ux >/dev/null
 check_section "ARCHITECTURE.md" "架构风格"
 check_section "ARCHITECTURE.md" "包分层与依赖方向"
 check_section "ARCHITECTURE.md" "插件注册机制"

@@ -56,7 +56,9 @@ func (r *engineRuntime) Start(ctx context.Context, config *core.Config) error {
 	r.eng.transportMgr.bufferRequested = config.Global.Buffer.Enabled
 	r.eng.transportMgr.bufferRequired = config.Global.Buffer.Required
 	r.eng.transportMgr.transportCancels = make(map[string]context.CancelFunc)
-	r.eng.driverReg.tagGroups = make(map[string]map[string]string)
+	clear(r.eng.driverReg.writeRevisions)
+	clear(r.eng.driverReg.driverConfigs)
+	clear(r.eng.driverReg.tagIndexes)
 	r.eng.mu.Unlock()
 
 	// Engine tuning can open persistence files before the buffer is initialized.
@@ -89,7 +91,7 @@ func (r *engineRuntime) Start(ctx context.Context, config *core.Config) error {
 		"rules", len(config.Rules),
 	)
 
-	if err := r.eng.lifecycle.startScheduler(); err != nil {
+	if err := r.eng.lifecycle.startScheduler(config.Global.Engine.PriorityReserve); err != nil {
 		return err
 	}
 
@@ -109,6 +111,7 @@ func (r *engineRuntime) Start(ctx context.Context, config *core.Config) error {
 		return err
 	}
 
+	r.eng.processing.alerts.start(r.ctx, r.eng.processing.alertActiveWindow)
 	r.eng.processing.startProcessingWorkers()
 
 	// Replay persisted dead letters: entries that
@@ -121,12 +124,6 @@ func (r *engineRuntime) Start(ctx context.Context, config *core.Config) error {
 		r.eng.writes.deadLetters.queue = replayed
 		r.eng.writes.deadLetters.mu.Unlock()
 	}
-
-	// Build this run's alert registry with the
-	// configured active window and start its sweep loop. It is rebuilt
-	// on every Start alongside the rest of the pipeline state.
-	r.eng.processing.alerts = newAlertManager(r.eng.processing.alertActiveWindow)
-	r.eng.processing.alerts.start(r.ctx)
 
 	// Start derived tag evaluator if configured.
 	if len(config.DerivedTags) > 0 {
@@ -440,6 +437,9 @@ func (r *engineRuntime) Reload(config *core.Config) error {
 // applyEngineConfig overrides engine tuning parameters from the global
 // config. Zero/empty values fall back to the defaults already set in New().
 func (r *engineRuntime) applyEngineConfig(cfg *core.EngineConfig) error {
+	if err := cfg.ValidateQueueBudget(); err != nil {
+		return err
+	}
 	r.eng.processing.applyConfig(cfg)
 	r.eng.lifecycle.applyConfig(cfg)
 	r.eng.reads.applyConfig(cfg)

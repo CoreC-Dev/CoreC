@@ -30,12 +30,12 @@ CoreC 采用六边形插件架构，将工业数据采集抽象为**南向驱动
 引擎组件：
 
 - **Scheduler** — 为每个「驱动 + 采集周期」组合启动独立 goroutine，用 `time.Ticker` 驱动定时读取；连续失败 5 次后自动降级（采集间隔 ×10、下限 10s），恢复后自动还原
-- **DataBus** — 双优先级带缓冲 Go channel：主通道默认 cap=8192（`core.DefaultDataBusSize`），快周期任务（interval ≤ 1s）走独立高优先级通道（容量为主通道 1/4、上限 1024、下限 64），两者均采用 drop-oldest 背压策略
+- **DataBus** — 普通通道和快通道分别缓冲、独立计量。快周期采集走快通道，可通过 `priority-reserve` 从普通通道转移部分容量
 - **Processing Loop** — 两组 worker 并发消费：主通道 N 个 worker（默认 `runtime.NumCPU()` 个）+ 高优先级通道 2 个专属 worker（`core.DefaultHighPriorityWorkers`），避免低频批量读取挤占高频采集；每个点依次执行：坏质量策略 → 缓存更新 → 广播 → 规则匹配 → 发布
 - **LatestCache** — 64 分片（shard）设计，按 driver 名做 FNV 哈希分片，每片独立 `sync.RWMutex`，降低多 worker 并发更新时的锁竞争；供 API 读取最新值
 - **Batcher** — 每个传输可选的批量缓冲器，按 batch-size 或 flush-interval 触发刷新，带指数退避重试；重试耗尽后尝试一次已配置的备用传输，仍未确认的点在启用全局 buffer 时按原主传输落盘与回放
 - **Parser** — 传输入站数据解析器，支持 `default`/`jsonpath`/`raw` 三种模式，将 MQTT/HTTP 载荷解析为 `DataPoint`
-- **Rule Engine** — 规则按 `priority` 升序排列（`sort.SliceStable`，同优先级保持配置顺序），带 driver 过滤索引（`driver == 'x'` 开头的规则只对来自该驱动的点求值，被跳过的规则经 `RecordMiss` 记 miss）；默认 first-match-wins（`continue: true` 规则命中后继续评估后续规则），支持 5 种动作：forward / drop / alert / transform / mirror
+- **Rule Engine** — 规则按 `priority` 升序排列（`sort.SliceStable`，同优先级保持配置顺序），只对语法树能安全判定的未命中跳过表达式执行并记录 miss；默认 first-match-wins（`continue: true` 规则命中后继续评估后续规则），支持 5 种动作：forward / drop / alert / transform / mirror
 - **Dead Letter Queue** — 写入指令重试耗尽（或命中不可重试的配置类错误）后进入内存死信队列（上限 1000 条），供 `GET /write/failed` 查询；配置 `dead-letter-path` 后落盘持久化并在重启后回放；另有写入审计历史（`GET /write/history`，保留最近 1000 次成败记录）
 
 ### 北向层 — Transports
@@ -69,7 +69,7 @@ CoreC 采用六边形插件架构，将工业数据采集抽象为**南向驱动
 
 | 机制 | 行为 |
 |:---|:---|
-| **Drop-oldest 背压** | DataBus 满时丢最旧、塞最新（两个通道同策略），采集永不阻塞；离线缓冲满时同样弃最旧批次 |
+| **Drop-oldest 背压** | 两个通道入队时都不等空位。满时尝试移除最旧点，重试仍满则丢新点。离线缓冲满时不驱逐正在回放的批次 |
 | **读写锁** | LatestCache（64 分片）、RuleEngine 用 RWMutex，多读不互斥 |
 | **原子统计** | 引擎吞吐/错误计数器用 `sync/atomic`，读取速率用无锁滑动窗口（60 个原子桶），直方图仅按次加锁 |
 | **非阻塞 fan-out** | WebSocket 订阅用 `select + default`，慢订阅者不影响管道 |

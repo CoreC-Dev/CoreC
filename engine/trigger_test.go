@@ -53,23 +53,20 @@ func hasTag(r []string, tag string) bool {
 }
 
 func newTriggerRunner() *taskRunner {
-	return &taskRunner{
-		task: core.ScheduleTask{
-			ID:     "t",
-			Driver: "plc",
-			Tags:   []string{"alarm", "d1", "d2"},
-		},
-		groupTrigger: map[string]string{"detail": "alarm"},
-		gated:        map[string][]string{"detail": {"d1", "d2"}},
-		lastValues:   map[string]float64{},
-		lastSent:     map[string]time.Time{},
+	task := core.ScheduleTask{
+		ID: "t", Driver: "plc", Tags: []string{"alarm", "d1", "d2"},
+		GroupTrigger: map[string]string{"detail": "alarm"},
+		GroupGated:   map[string][]string{"detail": {"d1", "d2"}},
 	}
+	runner, err := newTaskRunner(task)
+	if err != nil {
+		panic(err)
+	}
+	return runner
 }
 
-// TestTriggerGroupSkipsDetailsWhenConditionFalse is the core contract: while
-// the condition is false the detail tags are never requested, the condition
-// itself still is, and the skipped detail tags are reported in the plan so the
-// engine can republish them as last-known-good/uncertain.
+// A closed gate reports skipped details for uncertain publication without
+// requesting them from the driver.
 func TestTriggerGroupSkipsDetailsWhenConditionFalse(t *testing.T) {
 	rec := &triggerRecorder{values: map[string]any{"alarm": false}}
 	runner := newTriggerRunner()
@@ -166,8 +163,7 @@ func TestTriggerGroupConditionReadErrorSuppressesAll(t *testing.T) {
 // single-read path (task.Tags returned untouched, nothing suppressed).
 func TestTriggerGroupNoGroupsReadsAllTags(t *testing.T) {
 	runner := newTriggerRunner()
-	runner.groupTrigger = nil
-	runner.gated = nil
+	runner.gate = nil
 	plan := runner.gateTriggerTags(context.Background(), runner.task, nil)
 	if len(plan.conditions) != 0 || len(plan.suppressed) != 0 {
 		t.Errorf("ungated task must report nothing, got %+v", plan)
@@ -177,10 +173,81 @@ func TestTriggerGroupNoGroupsReadsAllTags(t *testing.T) {
 	}
 }
 
-// TestSuppressedDetailsRepublishedAsUncertain proves the engine leaves a visible
-// trace of a skipped detail point: the cached last-known-good value is pushed
-// again with quality uncertain, and a never-collected detail stays absent
-// rather than materialising as a fabricated zero.
+func TestFalseGateAfterBadDetailKeepsUnknownVisible(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		policy badQualityPolicy
+	}{
+		{name: "drop", policy: badQualityDrop},
+		{name: "mark-and-publish", policy: badQualityMarkAndPublish},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := New().(*CoreCEngine)
+			e.processing.dataBus = NewDataBus(16)
+			e.processing.badQualityPolicy = tc.policy
+			runner := newTriggerRunner()
+			e.processing.cache.Update(core.DataPoint{
+				Driver: "plc", Tag: "d1", Value: float64(42), Type: core.TypeFloat64,
+				Quality: core.QualityGood, Timestamp: time.Now(),
+			})
+
+			bad := core.TagValue{
+				Tag: "d1", Value: float64(999), Type: core.TypeFloat64,
+				Quality: core.QualityBad, Timestamp: time.Now(),
+			}
+			values, plan, err := runner.readCycle(t.Context(), func(_ context.Context, _ string, tags []string) ([]core.TagValue, error) {
+				if slices.Equal(tags, []string{"alarm"}) {
+					return []core.TagValue{{Tag: "alarm", Value: true, Quality: core.QualityGood}}, nil
+				}
+				return []core.TagValue{bad}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.lifecycle.onDriverData("plc", values, plan, 0)
+			bus := e.processing.dataBus.Channel()
+			for len(bus) > 0 {
+				e.processing.processPoint(<-bus)
+			}
+			checkBadDetailPolicy(t, e, tc.policy)
+
+			before := time.Now()
+			e.lifecycle.onDriverData("plc", nil, &triggerPlan{gate: runner.gate, suppressed: []string{"d1"}}, 0)
+			if len(bus) != 1 {
+				t.Fatalf("got %d suppressed points, want one", len(bus))
+			}
+			unknown := <-bus
+			if unknown.Tag != "d1" || unknown.Value != nil || unknown.Quality != core.QualityUncertain || unknown.Timestamp.Before(before) {
+				t.Fatalf("false-gate invalidation = %+v, want fresh uncertain nil", unknown)
+			}
+			e.processing.processPoint(unknown)
+			cached, ok := e.processing.cache.Get("plc", "d1")
+			if !ok || cached.Value != nil || cached.Quality != core.QualityUncertain || cached.Timestamp.Before(before) {
+				t.Fatalf("false-gate cache = %+v, want fresh uncertain nil", cached)
+			}
+
+			derived, emitted := evaluateOnce(derivedRefEvaluator(t, e.processing.cache, "d1 + 1", "bad-quality"))
+			if !emitted || derived.Quality != core.QualityBad {
+				t.Fatalf("derived expression trusted invalid detail: %+v (emitted=%t)", derived, emitted)
+			}
+		})
+	}
+}
+
+func checkBadDetailPolicy(t *testing.T, e *CoreCEngine, policy badQualityPolicy) {
+	t.Helper()
+	cached, ok := e.processing.cache.Get("plc", "d1")
+	if policy == badQualityMarkAndPublish {
+		if !ok || cached.Value != nil || cached.Quality != core.QualityBad {
+			t.Fatalf("mark-and-publish bad read = %+v, want bad nil", cached)
+		}
+	} else if !ok || cached.Value != float64(42) || cached.Quality != core.QualityGood {
+		t.Fatalf("drop policy unexpectedly changed cache: %+v", cached)
+	}
+}
+
+// A plan without a gate may republish a good cached point, but must not
+// invent a value for a never-collected detail.
 func TestSuppressedDetailsRepublishedAsUncertain(t *testing.T) {
 	e := newTestEngine(t)
 	bus := NewDataBus(16)

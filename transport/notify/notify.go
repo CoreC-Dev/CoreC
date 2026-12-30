@@ -2,7 +2,10 @@ package notify
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"log/slog"
+	"net/textproto"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,6 +22,7 @@ type NotifyTransport struct {
 	channel string
 
 	sender   sender
+	targetID string
 	cooldown *cooldownTracker
 
 	published   atomic.Uint64
@@ -66,6 +70,7 @@ func (t *NotifyTransport) Init(ctx context.Context, config core.TransportConfig)
 		return err
 	}
 	t.sender = s
+	t.targetID = rand.Text()
 
 	slog.Info("notify transport initialized",
 		"name", t.name, "channel", channel, "cooldown", cooldownDur)
@@ -101,6 +106,20 @@ func (t *NotifyTransport) Stop() error {
 // Publish renders the data point into a message and sends it via the
 // configured channel, subject to cooldown suppression.
 func (t *NotifyTransport) Publish(ctx context.Context, point core.DataPoint) error {
+	_, err := t.PublishWithOutcome(ctx, point)
+	return err
+}
+
+// TestTarget identifies the configured receiver and this running instance.
+func (t *NotifyTransport) TestTarget() (label, id string) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return targetLabel(t.sender), t.targetID
+}
+
+// PublishWithOutcome reports this call's channel response. Suppression is
+// not a delivery failure and must never trigger batch retries or fallback.
+func (t *NotifyTransport) PublishWithOutcome(ctx context.Context, point core.DataPoint) (string, error) {
 	t.mu.RLock()
 	sender := t.sender
 	cd := t.cooldown
@@ -108,11 +127,11 @@ func (t *NotifyTransport) Publish(ctx context.Context, point core.DataPoint) err
 	t.mu.RUnlock()
 
 	if sender == nil {
-		return errNotInitialized
+		return "unknown", errNotInitialized
 	}
 	if clientCtx != nil {
 		if err := clientCtx.Err(); err != nil {
-			return err
+			return "unknown", err
 		}
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
@@ -121,7 +140,7 @@ func (t *NotifyTransport) Publish(ctx context.Context, point core.DataPoint) err
 		defer stop()
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return "unknown", err
 	}
 
 	ruleKey := point.Metadata["rule"]
@@ -130,19 +149,29 @@ func (t *NotifyTransport) Publish(ctx context.Context, point core.DataPoint) err
 	}
 	reserved := time.Now()
 	if !cd.reserve(ruleKey, reserved) {
-		return nil // suppressed by cooldown
+		return "suppressed", nil
 	}
 
-	if err := sender.send(ctx, point); err != nil {
+	outcome := "sent"
+	if err := sender.send(ctx, point); errors.Is(err, errUnconfirmed) {
+		// Preserve normal publish accounting and the cooldown reservation.
+		outcome = "unknown"
+	} else if err != nil {
 		cd.release(ruleKey, reserved)
 		t.failed.Add(1)
-		return err
+		if _, rejected := errors.AsType[*channelRejection](err); rejected {
+			return "rejected", err
+		}
+		if reply, ok := errors.AsType[*textproto.Error](err); ok && reply.Code >= 400 && reply.Code < 600 {
+			return "rejected", err
+		}
+		return "unknown", err
 	}
 	t.published.Add(1)
 	t.mu.Lock()
 	t.lastPublish = time.Now()
 	t.mu.Unlock()
-	return nil
+	return outcome, nil
 }
 
 // PublishBatch reports failed indexes so successful notifications are not retried.

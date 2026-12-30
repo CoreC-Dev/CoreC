@@ -29,10 +29,9 @@ var DefaultDataAgeBuckets = []float64{0.1, 0.5, 1, 5, 10, 30, 60, 300, 600}
 // LatencyHistogram is a lightweight, mutex-guarded histogram for tracking
 // operation latencies without a full metrics client dependency.
 //
-// It follows the Prometheus cumulative-bucket convention: each entry in
-// counts is the number of observations whose duration is less than or
-// equal to the corresponding entry in buckets (i.e. counts are
-// cumulative). An implicit +Inf bucket equal to count is assumed when
+// Snapshot follows the Prometheus cumulative-bucket convention: each
+// count includes all observations up to its bucket's upper bound. An
+// implicit +Inf bucket equal to count is assumed when
 // rendering; observations that exceed every configured bucket increment
 // only count and sum, not any counts entry.
 //
@@ -40,7 +39,7 @@ var DefaultDataAgeBuckets = []float64{0.1, 0.5, 1, 5, 10, 30, 60, 300, 600}
 type LatencyHistogram struct {
 	mu      sync.Mutex
 	buckets []float64 // upper bounds in seconds, expected sorted ascending
-	counts  []uint64  // cumulative bucket counts, aligned with buckets
+	counts  []uint64  // noncumulative; Snapshot computes prefix sums
 	sum     float64   // total observed duration in seconds
 	count   uint64    // total number of observations
 }
@@ -60,10 +59,7 @@ func NewLatencyHistogram(buckets []float64) *LatencyHistogram {
 	}
 }
 
-// Observe records a single observation of duration d. It increments
-// every cumulative bucket whose upper bound is greater than or equal to
-// d (maintaining the Prometheus cumulative invariant), adds d to the
-// running sum, and increments the total observation count. Observations
+// Observe records one duration in the first matching bucket. Observations
 // that exceed all configured buckets still update sum and count.
 func (h *LatencyHistogram) Observe(d time.Duration) {
 	secs := d.Seconds()
@@ -74,6 +70,7 @@ func (h *LatencyHistogram) Observe(d time.Duration) {
 	for i, ub := range h.buckets {
 		if secs <= ub {
 			h.counts[i]++
+			break
 		}
 	}
 }
@@ -91,5 +88,8 @@ func (h *LatencyHistogram) Snapshot() (buckets []float64, counts []uint64, sum f
 	copy(b, h.buckets)
 	c := make([]uint64, len(h.counts))
 	copy(c, h.counts)
+	for i := 1; i < len(c); i++ {
+		c[i] += c[i-1]
+	}
 	return b, c, h.sum, h.count
 }

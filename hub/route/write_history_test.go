@@ -32,6 +32,16 @@ func TestGetWriteHistory(t *testing.T) {
 				Remote:    "127.0.0.1:5555",
 			},
 			{
+				Timestamp: now.Add(-time.Millisecond),
+				Driver:    "plc1",
+				Tag:       "speed",
+				Value:     100,
+				Type:      core.TypeInt32,
+				Success:   true,
+				Source:    "api-batch",
+				Remote:    "127.0.0.1:5556",
+			},
+			{
 				Timestamp: now.Add(-time.Second),
 				Driver:    "plc1",
 				Tag:       "motor_enable",
@@ -55,8 +65,8 @@ func TestGetWriteHistory(t *testing.T) {
 		Count  int                    `json:"count"`
 	}
 	decodeJSON(t, resp, &result)
-	if result.Count != 2 || len(result.Writes) != 2 {
-		t.Fatalf("expected 2 writes, got count=%d len=%d", result.Count, len(result.Writes))
+	if result.Count != 3 || len(result.Writes) != 3 {
+		t.Fatalf("expected 3 writes, got count=%d len=%d", result.Count, len(result.Writes))
 	}
 	first := result.Writes[0]
 	if first.Tag != "setpoint" || !first.Success || first.Source != "api" {
@@ -65,12 +75,16 @@ func TestGetWriteHistory(t *testing.T) {
 	if first.Remote != "127.0.0.1:5555" {
 		t.Errorf("remote: got %q, want 127.0.0.1:5555", first.Remote)
 	}
-	second := result.Writes[1]
-	if second.Success || second.Error != "device refused write" {
-		t.Errorf("unexpected failed entry: %+v (want success=false with the error message)", second)
+	batch := result.Writes[1]
+	if batch.Tag != "speed" || batch.Source != "api-batch" || batch.Remote != "127.0.0.1:5556" || !batch.Success {
+		t.Errorf("unexpected batch entry: %+v", batch)
 	}
-	if second.Remote != "" {
-		t.Errorf("remote on command-source entry: got %q, want empty (omitempty)", second.Remote)
+	command := result.Writes[2]
+	if command.Source != "command" || command.Success || command.Error != "device refused write" {
+		t.Errorf("unexpected failed command: %+v", command)
+	}
+	if command.Remote != "" {
+		t.Errorf("remote on command-source entry: got %q, want empty (omitempty)", command.Remote)
 	}
 }
 

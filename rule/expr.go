@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/CoreC-Dev/CoreC/core"
 	"github.com/expr-lang/expr"
+	"github.com/expr-lang/expr/types"
 	"github.com/expr-lang/expr/vm"
 )
 
@@ -46,7 +48,9 @@ type exprNode interface {
 
 // exprLangNode wraps a compiled expr-lang/expr program.
 type exprLangNode struct {
-	program *vm.Program
+	program    *vm.Program
+	guard      matchGuard
+	exposesEnv bool
 
 	// errCount/errAt track evaluation failures for RuleStat exposure.
 	errCount atomic.Uint64
@@ -58,8 +62,11 @@ type exprLangNode struct {
 }
 
 func (n *exprLangNode) eval(point core.DataPoint) bool {
-	env := pointEnv(point)
-	result, err := expr.Run(n.program, env)
+	return n.run(&vm.VM{}, pointEnv(point))
+}
+
+func (n *exprLangNode) run(machine *vm.VM, env map[string]any) bool {
+	result, err := machine.Run(n.program, env)
 	if err != nil {
 		n.recordError(err)
 		return false
@@ -190,10 +197,17 @@ var (
 	reStringLit     = regexp.MustCompile(`'[^']*'`)
 )
 
-// compileExpr parses a DSL expression string into an evaluable node.
-// Uses expr.AllowUndefinedVariables() so that the `value` field (which
-// can be bool, int, float64, etc.) is type-checked at runtime rather
-// than compile time.
+// Keep the compile-time keys in sync with the runtime environment without
+// narrowing value to the type of any particular sample.
+var matchFields = func() types.Map {
+	fields := types.Map{}
+	for key, value := range pointEnv(core.DataPoint{}) {
+		fields[key] = types.TypeOf(value)
+	}
+	fields["value"] = types.Any
+	return fields
+}()
+
 func compileExpr(exprStr string) (exprNode, error) {
 	translated := translateExpr(exprStr)
 
@@ -201,12 +215,16 @@ func compileExpr(exprStr string) (exprNode, error) {
 		return nil, fmt.Errorf("empty expression")
 	}
 
-	program, err := expr.Compile(translated, expr.AsBool(), expr.AllowUndefinedVariables(), expr.DisableBuiltin("type"))
+	program, err := expr.Compile(translated, expr.Env(matchFields), expr.AsBool(), expr.DisableBuiltin("type"))
 	if err != nil {
 		return nil, fmt.Errorf("compile expression %q (translated: %q): %w", exprStr, translated, err)
 	}
 
-	return &exprLangNode{program: program}, nil
+	// $env can pass the entire map to a callable value. Such programs
+	// always get a private environment, even on a single point.
+	n := &exprLangNode{program: program, exposesEnv: slices.Contains(program.Bytecode, vm.OpLoadEnv)}
+	n.guard.collect(program.Node())
+	return n, nil
 }
 
 // allNode matches everything.
