@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/CoreC-Dev/CoreC/core"
@@ -348,71 +350,170 @@ func TestEvaluateUnit(t *testing.T) {
 	}
 }
 
-// TestDerivedQualifiedRefs pins the driver.tag qualified-reference
-// semantics: the flattened cache view collapses same-named
-// tags across drivers, so `temp` alone reads whichever driver won the
-// map race. Expressions can name the exact pair: `plc1.temp`.
-func TestDerivedQualifiedRefs(t *testing.T) {
+func derivedRefCache(unrelated int) *LatestCache {
 	cache := NewLatestCache()
-	// Two drivers, same tag name, different values — the collision case.
-	cache.Update(core.DataPoint{Driver: "plc1", Tag: "temp", Value: float64(90), Timestamp: time.Now()})
-	cache.Update(core.DataPoint{Driver: "plc2", Tag: "temp", Value: float64(40), Timestamp: time.Now()})
-	cache.Update(core.DataPoint{Driver: "plc2", Tag: "hum", Value: float64(55), Timestamp: time.Now()})
+	now := time.Now()
+	cache.Update(core.DataPoint{Driver: "plc1", Tag: "temp", Value: 90.0, Timestamp: now})
+	cache.Update(core.DataPoint{Driver: "plc2", Tag: "temp", Value: 40.0, Timestamp: now})
+	cache.Update(core.DataPoint{Driver: "plc2", Tag: "hum", Value: 55.0, Timestamp: now})
+	cache.Update(core.DataPoint{Driver: "plc1", Tag: "cold", Value: 3.0, Timestamp: time.Unix(1, 0)})
+	for i := range unrelated {
+		cache.Update(core.DataPoint{Driver: "other", Tag: fmt.Sprintf("t%d", i), Value: i, Timestamp: now})
+	}
+	return cache
+}
 
-	bus := NewDataBus(64)
-	ev, err := newDerivedTagEvaluator([]core.DerivedTagConfig{
-		{Name: "spread", Expr: "plc1.temp - plc2.temp", Type: core.TypeFloat64, Interval: "5s"},
-		{Name: "legacy", Expr: "hum", Type: core.TypeFloat64, Interval: "5s"},
-	}, cache, bus)
+func derivedRefEvaluator(t testing.TB, cache *LatestCache, expr, policy string) *derivedTagEvaluator {
+	t.Helper()
+	ev, err := newDerivedTagEvaluator([]core.DerivedTagConfig{{
+		Name: "metric", Expr: expr, Type: core.TypeFloat64, Interval: "1s", StaleGuard: "1h", OnMissing: policy,
+	}}, cache, NewDataBus(1))
 	if err != nil {
-		t.Fatalf("newDerivedTagEvaluator: %v", err)
+		t.Fatal(err)
 	}
+	return ev
+}
 
-	byTag := make(map[string]core.DataPoint)
-	ev.evaluate(ev.tags[0]) // spread
-	ev.evaluate(ev.tags[1]) // legacy
-	for range 2 {
-		select {
-		case dp := <-bus.Channel():
-			byTag[dp.Tag] = dp
-		default:
-		}
-	}
-
-	if got := byTag["spread"]; got.Value != float64(50) {
-		t.Errorf("plc1.temp - plc2.temp = %v, want 50 (qualified refs must read distinct drivers)", got.Value)
-	}
-	if got := byTag["legacy"]; got.Value != float64(55) {
-		t.Errorf("unqualified `hum` = %v, want 55 (legacy flat refs keep working)", got.Value)
+func evaluateOnce(ev *derivedTagEvaluator) (core.DataPoint, bool) {
+	ev.evaluate(ev.tags[0])
+	select {
+	case p := <-ev.dataBus.Channel():
+		return p, true
+	default:
+		return core.DataPoint{}, false
 	}
 }
 
-// TestDerivedQualifiedRefsMissingPolicy verifies missing qualified refs
-// flow through the on-missing policies exactly like flat refs.
+func TestDerivedQualifiedRefs(t *testing.T) {
+	cache := derivedRefCache(0)
+	for _, tc := range []struct {
+		expr    string
+		want    float64
+		quality core.Quality
+		stale   bool
+	}{
+		{"plc1.temp - plc2.temp", 50, core.QualityGood, false},
+		{"plc1.temp + hum", 145, core.QualityGood, false},
+		{"hum", 55, core.QualityGood, false},
+		{"temp", cache.GetAll()["temp"].Value.(float64), core.QualityGood, false},
+		{"4 * 5", 20, core.QualityGood, false},
+		{"plc1.cold * 2", 6, core.QualityBad, true},
+	} {
+		p, ok := evaluateOnce(derivedRefEvaluator(t, cache, tc.expr, ""))
+		if !ok || p.Value != tc.want || p.Quality != tc.quality || p.IsStale != tc.stale {
+			t.Errorf("%s: got %+v (emitted=%t), want value=%v quality=%v stale=%t", tc.expr, p, ok, tc.want, tc.quality, tc.stale)
+		}
+	}
+}
+
 func TestDerivedQualifiedRefsMissingPolicy(t *testing.T) {
 	cache := NewLatestCache()
-	cache.Update(core.DataPoint{Driver: "plc1", Tag: "temp", Value: float64(90), Timestamp: time.Now()})
-	// plc2 has NO temp — the qualified ref is missing.
-
-	bus := NewDataBus(64)
-	ev, err := newDerivedTagEvaluator([]core.DerivedTagConfig{
-		{Name: "sum", Expr: "plc1.temp + plc2.temp", Type: core.TypeFloat64, Interval: "5s", OnMissing: "bad-quality"},
-	}, cache, bus)
-	if err != nil {
-		t.Fatalf("newDerivedTagEvaluator: %v", err)
+	cache.Update(core.DataPoint{Driver: "plc1", Tag: "temp", Value: 90.0, Timestamp: time.Now()})
+	for _, policy := range []string{"skip", "zero", "bad-quality"} {
+		p, ok := evaluateOnce(derivedRefEvaluator(t, cache, "plc1.temp + plc2.temp", policy))
+		if policy == "skip" {
+			if ok {
+				t.Errorf("skip emitted %+v", p)
+			}
+			continue
+		}
+		want := core.QualityGood
+		if policy == "bad-quality" {
+			want = core.QualityBad
+		}
+		if !ok || p.Value != 90.0 || p.Quality != want || p.IsStale {
+			t.Errorf("%s: got %+v (emitted=%t), want value=90 quality=%v", policy, p, ok, want)
+		}
 	}
-	ev.evaluate(ev.tags[0])
+}
 
-	select {
-	case dp := <-bus.Channel():
-		if dp.Quality != core.QualityBad {
-			t.Errorf("quality = %v, want QualityBad for a missing qualified ref", dp.Quality)
+func TestDerivedBareCollisionRefresh(t *testing.T) {
+	for _, policy := range []string{"skip", "zero", "bad-quality"} {
+		t.Run(policy, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cache := NewLatestCache()
+				ev := derivedRefEvaluator(t, cache, "temp + plc1.temp", policy)
+				check := func(value float64, quality core.Quality, stale bool) {
+					t.Helper()
+					p, ok := evaluateOnce(ev)
+					if !ok || p.Value != value || p.Quality != quality || p.IsStale != stale {
+						t.Fatalf("got %+v (emitted=%t), want %v quality=%v stale=%t", p, ok, value, quality, stale)
+					}
+				}
+				cache.Update(core.DataPoint{Driver: "plc38", Tag: "temp", Value: 5, Timestamp: time.Now()})
+				cache.Update(core.DataPoint{Driver: "plc1", Tag: "temp", Value: 2, Timestamp: time.Now()})
+				check(7, core.QualityGood, false)
+				time.Sleep(time.Hour)
+				cache.Update(core.DataPoint{Driver: "plc1", Tag: "temp", Value: 3, Timestamp: time.Now()})
+				check(8, core.QualityGood, false)
+				time.Sleep(time.Nanosecond)
+				check(8, core.QualityBad, true)
+
+				cache.Update(core.DataPoint{Driver: "plc38", Tag: "temp", Device: "B", Value: "invalid"})
+				switch policy {
+				case "skip":
+					if p, ok := evaluateOnce(ev); ok {
+						t.Fatalf("non-numeric winner must suppress publication: %+v", p)
+					}
+				case "zero":
+					check(3, core.QualityGood, false)
+				case "bad-quality":
+					check(3, core.QualityBad, false)
+				}
+				cache.DeleteTag("plc38", "temp")
+				check(6, core.QualityGood, false)
+				cache.Update(core.DataPoint{Driver: "plc38", Tag: "temp", Value: true, Timestamp: time.Now()})
+				check(4, core.QualityGood, false)
+				cache.DeleteDriver("plc38")
+				check(6, core.QualityGood, false)
+			})
+		})
+	}
+}
+
+func TestDerivedNoFlatSnapshotAllocations(t *testing.T) {
+	small, large := derivedRefCache(0), derivedRefCache(1000)
+	for _, expr := range []string{"plc1.temp - plc2.temp", "4 * 5", "hum", "temp + hum + plc1.temp"} {
+		allocs := func(cache *LatestCache) float64 {
+			ev := derivedRefEvaluator(t, cache, expr, "")
+			return testing.AllocsPerRun(100, func() {
+				if _, ok := evaluateOnce(ev); !ok {
+					t.Fatalf("%s: no point emitted", expr)
+				}
+			})
 		}
-		if dp.Value != float64(90) {
-			t.Errorf("value = %v, want 90 (missing side zero-injects: 90 + 0)", dp.Value)
+		baseline := allocs(small)
+		if got := allocs(large); got > baseline {
+			t.Errorf("%s: unrelated tags increased allocations per evaluation from %v to %v", expr, baseline, got)
 		}
-	default:
-		t.Fatal("no point pushed for bad-quality missing policy")
+	}
+}
+
+func BenchmarkDerivedBareRefs(b *testing.B) {
+	for _, n := range []int{0, 10_000} {
+		b.Run(fmt.Sprintf("unrelated=%d", n), func(b *testing.B) {
+			ev := derivedRefEvaluator(b, derivedRefCache(n), "hum", "")
+			b.ReportAllocs()
+			for b.Loop() {
+				if p, ok := evaluateOnce(ev); !ok || p.Value != 55.0 || p.Quality != core.QualityGood || p.IsStale {
+					b.Fatalf("expected fresh humidity 55, got %+v", p)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkDerivedQualifiedRefs(b *testing.B) {
+	for _, n := range []int{0, 10_000} {
+		b.Run(fmt.Sprintf("unrelated=%d", n), func(b *testing.B) {
+			ev := derivedRefEvaluator(b, derivedRefCache(n), "plc1.temp - plc2.temp", "")
+			b.ReportAllocs()
+			for b.Loop() {
+				if p, ok := evaluateOnce(ev); !ok || p.Value != 50.0 {
+					b.Fatalf("expected spread of 50, got %+v", p)
+				}
+			}
+		})
 	}
 }
 

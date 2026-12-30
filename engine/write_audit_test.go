@@ -62,7 +62,7 @@ func TestWriteTagAuditsFailedWrite(t *testing.T) {
 	drv.name = "plc"
 	e.driverReg.drivers["plc"] = drv
 
-	res, err := e.WriteTag(context.Background(), core.WriteCommand{Driver: "plc", Tag: "setpoint", Value: 1})
+	res, err := e.WriteTag(context.Background(), core.WriteCommand{Driver: "plc", Tag: "setpoint", Value: 1, Type: core.TypeInt32})
 	if err != nil || res == nil {
 		t.Fatalf("WriteTag: res=%+v err=%v", res, err)
 	}
@@ -114,7 +114,7 @@ func TestWriteHistoryNewestFirstAndRingEviction(t *testing.T) {
 
 	const total = writeAuditCapacity + 5
 	for i := range total {
-		cmd := core.WriteCommand{Driver: "plc", Tag: fmt.Sprintf("tag-%d", i), Value: i}
+		cmd := core.WriteCommand{Driver: "plc", Tag: fmt.Sprintf("tag-%d", i), Value: i, Type: core.TypeInt32}
 		if _, err := e.WriteTag(context.Background(), cmd); err != nil {
 			t.Fatalf("WriteTag %d failed: %v", i, err)
 		}
@@ -164,14 +164,17 @@ func TestCommandListenerStampsAuditSource(t *testing.T) {
 	// A command payload carrying a spoofed "source" field must still be
 	// recorded as a command-path write: the engine stamps the provenance
 	// at the trust boundary.
-	tr.cmdCh <- core.WriteCommand{Driver: "plc", Tag: "setpoint", Value: 1, Source: "api"}
+	tr.cmdCh <- core.WriteCommand{Driver: "plc", Tag: "setpoint", Value: 1, Type: core.TypeInt32, Source: "api", Remote: "spoofed", RequestID: "api"}
 
-	if !testutil.WaitFor(time.Second, func() bool { return len(drv.GetWritten()) == 1 }) {
+	if !testutil.WaitFor(time.Second, func() bool { return len(e.WriteHistory()) == 1 && len(drv.GetWritten()) == 1 }) {
 		t.Fatal("command was not dispatched to the driver")
 	}
 	entries := e.WriteHistory()
 	if len(entries) != 1 {
 		t.Fatalf("write history: got %d entries, want 1", len(entries))
+	}
+	if entries[0].RequestID != "api" {
+		t.Fatalf("request_id was lost: %+v", entries[0])
 	}
 	if entries[0].Source != "command" {
 		t.Errorf("audit source: got %q, want %q (stamped by the command listener, not the payload)", entries[0].Source, "command")

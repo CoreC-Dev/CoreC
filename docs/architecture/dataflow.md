@@ -41,10 +41,10 @@
 ```
 DataBus.Push(point)
   ├─ 有空间 → ch <- point     // 直接塞入
-  └─ 满了   → 丢最旧 → 塞最新  // drop-oldest
+  └─ 满了   → 尝试移除最旧点 → 重试一次，仍满则丢弃新点
 ```
 
-这保证了**采集 goroutine 永不阻塞**。
+DataBus 入队不等空位，丢弃的旧点和新点都按通道计数。若同时启用[错相与优先级容量](/config/global#错相与优先级容量)，参与错相的任务可在进入 DataBus **之前**短暂错开本轮结果的交付。
 
 ## 交付语义（Delivery Semantics）
 

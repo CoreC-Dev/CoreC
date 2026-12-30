@@ -21,8 +21,7 @@ type mockEngineV2 struct {
 	drivers      []core.DriverStatus
 	transports   []core.TransportStatus
 	tagsByDriver map[string]map[string]core.DataPoint
-	// flatTags backs LatestValues("") — the flattened all-tags view
-	// (cross-driver name collisions resolved last-writer-wins).
+	// flatTags explicitly selects the point visible for each bare tag name.
 	flatTags map[string]core.DataPoint
 	// writeCalls counts WriteTag invocations so boundary-rejection tests
 	// can assert the request never reached the engine.
@@ -105,8 +104,6 @@ func (m *mockEngineV2) ListTransports() []core.TransportStatus { return m.transp
 
 func (m *mockEngineV2) LatestValues(driver string) map[string]core.DataPoint {
 	if driver == "" {
-		// Explicit flat view wins when provided (deterministic
-		// last-writer-wins for collision tests); otherwise aggregate.
 		if m.flatTags != nil {
 			return m.flatTags
 		}
@@ -333,6 +330,7 @@ func TestWriteTag(t *testing.T) {
 		Driver: "plc1",
 		Tag:    "temp",
 		Value:  50,
+		Type:   core.TypeInt32,
 	})
 	req, _ := http.NewRequest("POST", ts.URL+"/write", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -357,7 +355,7 @@ func TestWriteTagError(t *testing.T) {
 	ts := newTestServer("", eng)
 	defer ts.Close()
 
-	body, _ := json.Marshal(core.WriteCommand{Driver: "plc1", Tag: "temp", Value: 50})
+	body, _ := json.Marshal(core.WriteCommand{Driver: "plc1", Tag: "temp", Value: 50, Type: core.TypeInt32})
 	req, _ := http.NewRequest("POST", ts.URL+"/write", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := ts.Client().Do(req)

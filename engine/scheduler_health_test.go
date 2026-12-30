@@ -69,6 +69,40 @@ func TestSchedulerHealthAggregation(t *testing.T) {
 	}
 }
 
+func TestSchedulerHealthConcurrentReads(t *testing.T) {
+	s := NewScheduler(quietReadFunc, quietOnData, time.Hour)
+	task := core.ScheduleTask{ID: "slow", Driver: "slow", Interval: time.Second}
+	r := &taskRunner{task: task}
+	s.tasks[task.ID] = r
+	const ticks = 100
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for range ticks {
+			s.logOverrunIfNeeded(r, task, 2*time.Second, task.Interval)
+			handleReadError(r, task, context.DeadlineExceeded, task.Interval, time.Hour, 5, time.Hour, ticker)
+		}
+		handleRecovery(r, task, task.Interval, ticker)
+	}()
+	var prev uint64
+	for range ticks {
+		h := s.Health()[0]
+		if h.Degraded != (h.ConsecutiveErrors >= 5) || h.OverrunsTotal < prev {
+			t.Errorf("inconsistent health snapshot: %+v after %d overruns", h, prev)
+		}
+		prev = h.OverrunsTotal
+	}
+	<-done
+	if r.readFailuresTotal != ticks || r.errCount != 0 {
+		t.Fatalf("recovery must reset the log window only: failures=%d window=%d", r.readFailuresTotal, r.errCount)
+	}
+	if got := s.Health()[0]; got.Degraded || got.ConsecutiveErrors != 0 || got.OverrunsTotal != ticks {
+		t.Fatalf("recovered health: %+v", got)
+	}
+}
+
 // TestSchedulerHealthNilAndEmpty verifies the nil-scheduler guard (an
 // engine that never started must not panic) and that a taskless
 // scheduler reports no health rows rather than an empty family body.

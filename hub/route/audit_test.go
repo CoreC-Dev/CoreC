@@ -240,7 +240,7 @@ func TestWriteTagAuditLog(t *testing.T) {
 	buf, restore := captureSlog(t)
 	defer restore()
 
-	body, _ := json.Marshal(core.WriteCommand{Driver: "plc1", Tag: "temp", Value: 50})
+	body, _ := json.Marshal(core.WriteCommand{Driver: "plc1", Tag: "temp", Value: 50, Type: core.TypeInt32})
 	req, _ := http.NewRequest("POST", ts.URL+"/write", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := ts.Client().Do(req)
@@ -275,7 +275,7 @@ func TestWriteTagAuditLogFailure(t *testing.T) {
 	buf, restore := captureSlog(t)
 	defer restore()
 
-	body, _ := json.Marshal(core.WriteCommand{Driver: "plc1", Tag: "temp", Value: 50})
+	body, _ := json.Marshal(core.WriteCommand{Driver: "plc1", Tag: "temp", Value: 50, Type: core.TypeInt32})
 	req, _ := http.NewRequest("POST", ts.URL+"/write", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := ts.Client().Do(req)
@@ -308,7 +308,7 @@ func TestWriteTagAuditLogDoesNotLeakValue(t *testing.T) {
 	buf, restore := captureSlog(t)
 	defer restore()
 
-	body, _ := json.Marshal(core.WriteCommand{Driver: "plc1", Tag: "secret_tag", Value: "s3cr3t-p4ssw0rd"})
+	body, _ := json.Marshal(core.WriteCommand{Driver: "plc1", Tag: "secret_tag", Value: "s3cr3t-p4ssw0rd", Type: core.TypeString})
 	req, _ := http.NewRequest("POST", ts.URL+"/write", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := ts.Client().Do(req)

@@ -15,19 +15,15 @@ import (
 type ModbusRTUDriver struct {
 	modbusBase
 
-	serialDevice string // e.g. "/dev/ttyUSB0", "COM3"
-	baudRate     uint   // e.g. 9600, 19200, 115200
-	dataBits     uint   // 7 or 8 (default 8)
-	parity       uint   // PARITY_NONE / PARITY_EVEN / PARITY_ODD
-	stopBits     uint   // 1 or 2 (0 → let the library decide)
+	baudRate uint // e.g. 9600, 19200, 115200
+	dataBits uint // 7 or 8 (default 8)
+	parity   uint // PARITY_NONE / PARITY_EVEN / PARITY_ODD
+	stopBits uint // 1 or 2 (0 → let the library decide)
 }
 
 // NewModbusRTUDriver creates a new Modbus RTU driver from configuration.
 func NewModbusRTUDriver(config core.DriverConfig) (core.Driver, error) {
-	d := &ModbusRTUDriver{
-		tags:  make(map[string]core.TagConfig),
-		addrs: make(map[string]addrInfo),
-	}
+	d := &ModbusRTUDriver{}
 	d.SetInitFunc(d.Init)
 	d.SetConnectFunc(d.connect)
 	return d, nil
@@ -37,13 +33,10 @@ func (d *ModbusRTUDriver) Init(ctx context.Context, config core.DriverConfig) er
 	d.Lock()
 	defer d.Unlock()
 
-	settings := config.Settings
-
-	if dev, ok := settings["serial-device"].(string); ok && dev != "" {
-		d.serialDevice = dev
-	} else {
-		return fmt.Errorf("modbus-rtu: serial-device is required (e.g. /dev/ttyUSB0 or COM3)")
+	if err := d.initCommon("modbus-rtu", config); err != nil {
+		return err
 	}
+	settings := config.Settings
 
 	d.baudRate = uint(util.GetIntSetting(settings, "baud-rate", 9600))
 	if d.baudRate == 0 {
@@ -60,10 +53,6 @@ func (d *ModbusRTUDriver) Init(ctx context.Context, config core.DriverConfig) er
 
 	d.stopBits = uint(util.GetIntSetting(settings, "stop-bits", 0))
 
-	if err := d.initCommon("modbus-rtu", settings, config); err != nil {
-		return err
-	}
-
 	slog.Info("modbus-rtu driver initialized",
 		"name", d.Name(),
 		"serial-device", d.serialDevice,
@@ -72,7 +61,7 @@ func (d *ModbusRTUDriver) Init(ctx context.Context, config core.DriverConfig) er
 		"parity", parityString(d.parity),
 		"stop-bits", d.stopBits,
 		"slave-id", d.slaveID,
-		"tags", len(d.tags),
+		"tags", len(d.index.tags),
 	)
 
 	return nil

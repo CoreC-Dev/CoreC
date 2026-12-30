@@ -1,6 +1,7 @@
 // Run from a checkout, not a directory selected by the caller's current shell.
 import { execFileSync, spawn } from 'node:child_process'
-import { resolve } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { normalize, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const root = resolve(import.meta.dirname, '..')
@@ -47,11 +48,36 @@ async function probe() {
   }
 }
 
-if (exec('git', 'rev-parse', '--show-toplevel') !== root) throw new Error('Wrong Git root')
-if (!exec(command, '--version').startsWith(`aoci version ${version} `)) {
+const gitRoot = exec('git', 'rev-parse', '--show-toplevel')
+if (normalize(gitRoot) !== root) throw new Error('Wrong Git root')
+function printUxReview() {
+  const guide = readFileSync(resolve(root, 'AGENTS.md'), 'utf8')
+  const section =
+    guide
+      .split(/^## 用户体验约束\s*$/m)[1]
+      ?.split(/^## /m)[0]
+      .trim() ?? ''
+  const items = [...section.matchAll(/^(\d+)\. \*\*([^*\n]+)\*\*。.+？$/gm)]
+  if (
+    items.length !== 8 ||
+    items.some(([_, number], i) => Number(number) !== i + 1) ||
+    new Set(items.map(([, , title]) => title)).size !== items.length
+  ) {
+    throw new Error('AGENTS.md 必须提供八条有序且不重复的用户体验约束及复核问题')
+  }
+  console.log(section)
+}
+
+if (
+  process.argv[2] !== 'ux' &&
+  !exec(command, '--version').startsWith(`aoci version ${version} `)
+) {
   throw new Error(`Set AOCI_BIN to the AOCI ${version} executable`)
 }
 switch (process.argv[2]) {
+  case 'ux':
+    printUxReview()
+    break
   case 'config':
     console.log(JSON.stringify({ mcpServers: { aoci: { command, args } } }, null, 2))
     break
@@ -63,5 +89,5 @@ switch (process.argv[2]) {
     execFileSync(command, ['--repo', root, 'check'], { stdio: 'inherit' })
     break
   default:
-    throw new Error('Usage: node scripts/agent.mjs doctor|check|config')
+    throw new Error('Usage: node scripts/agent.mjs doctor|check|config|ux')
 }

@@ -108,10 +108,13 @@ gates: pre-commit test cover-gate test-gates
 install-hooks:
 	@bash scripts/install-hooks.sh
 
-.PHONY: integration agent-doctor agent-check
+.PHONY: integration agent-doctor agent-check agent-ux
 
 integration:
 	@bash scripts/check-integration.sh
+
+agent-ux:
+	@node scripts/agent.mjs ux
 
 agent-doctor:
 	@node scripts/agent.mjs doctor

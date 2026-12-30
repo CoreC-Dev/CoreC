@@ -11,6 +11,36 @@ import (
 	"github.com/CoreC-Dev/CoreC/core"
 )
 
+func TestValidateEngineQueueBudget(t *testing.T) {
+	for _, tc := range []struct {
+		size, reserve int
+		valid         bool
+	}{
+		{0, 0, true}, {0, 4096, true}, {0, 4097, false}, {7, 3, true}, {7, 4, false}, {4, -1, false},
+	} {
+		cfg := &core.Config{}
+		cfg.Global.Engine = core.EngineConfig{DataBusSize: tc.size, PriorityReserve: tc.reserve, SpreadReads: true}
+		err := Validate(cfg)
+		if (err == nil) != tc.valid || (err != nil && !strings.Contains(err.Error(), "engine.priority-reserve")) {
+			t.Errorf("size=%d reserve=%d: %v", tc.size, tc.reserve, err)
+		}
+	}
+}
+
+func TestValidateUnreadableTrigger(t *testing.T) {
+	d := core.DriverConfig{Name: "d", Type: "test", Tags: []core.TagConfig{
+		{Name: "flag", Address: "1", Type: "bool", TriggerGroup: "alarm", Protect: "write-only"},
+		{Name: "value", Address: "2", Type: "uint16", Triggers: "flag"},
+	}}
+	if err := validateDriver(d, map[string]bool{}, nil, nil); err == nil || !strings.Contains(err.Error(), "flag") {
+		t.Fatalf("unreadable condition: %v", err)
+	}
+	d.Tags[0].Protect = "read-only"
+	if err := validateDriver(d, map[string]bool{}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestValidateRejectsMalformedEngineDurations(t *testing.T) {
 	cases := []struct {
 		name string

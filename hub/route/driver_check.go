@@ -13,8 +13,8 @@ import (
 )
 
 // driverTestTimeout is the hard upper bound for a single connectivity
-// test (temporary driver init + start). A driver that has not reported
-// an outcome within this window is reported as a failed test, so a
+// test (temporary driver init, start and status verification). A driver
+// that has not reported an outcome within this window fails the test, so a
 // hanging device can never pin the API handler.
 const driverTestTimeout = 5 * time.Second
 
@@ -36,8 +36,8 @@ type testDriverRequest struct {
 // driverTestResult carries the outcome of the temporary instance's
 // lifecycle run from the worker goroutine to the handler.
 type driverTestResult struct {
-	connected bool
-	err       string
+	state string
+	err   string
 }
 
 // loggerInjector and metricsInjector are the optional injection
@@ -129,7 +129,9 @@ func testDriver(w http.ResponseWriter, r *http.Request) {
 		// The lifecycle goroutine keeps running in the background and
 		// stops the instance when the blocked call returns; the handler
 		// must not wait for it.
-		result = driverTestResult{err: "driver test timed out after " + driverTestTimeout.String()}
+	}
+	if ctx.Err() != nil {
+		result = driverTestResult{state: "timeout", err: "driver test timed out after " + driverTestTimeout.String()}
 		slog.Warn("driver test timed out",
 			"method", r.Method,
 			"path", r.URL.Path,
@@ -138,36 +140,26 @@ func testDriver(w http.ResponseWriter, r *http.Request) {
 	}
 	latencyMs := time.Since(start).Milliseconds()
 
-	if result.connected {
-		slog.Info("driver test connected",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"driver_type", req.Type,
-			"latency_ms", latencyMs,
-			"remote", r.RemoteAddr)
-		render(w, r, http.StatusOK, map[string]any{
-			"ok":          true,
-			"connected":   true,
-			"latency_ms":  latencyMs,
-			"driver_type": req.Type,
-		})
-		return
-	}
-
-	slog.Info("driver test failed",
+	connected := result.state == core.StateConnected.String()
+	slog.Info("driver test completed",
 		"method", r.Method,
 		"path", r.URL.Path,
 		"driver_type", req.Type,
 		"latency_ms", latencyMs,
 		"remote", r.RemoteAddr,
+		"state", result.state,
 		"error", result.err)
-	render(w, r, http.StatusOK, map[string]any{
-		"ok":          false,
-		"connected":   false,
-		"error":       result.err,
+	response := map[string]any{
+		"ok":          connected,
+		"connected":   connected,
+		"state":       result.state,
 		"latency_ms":  latencyMs,
 		"driver_type": req.Type,
-	})
+	}
+	if !connected {
+		response["error"] = result.err
+	}
+	render(w, r, http.StatusOK, response)
 }
 
 // runDriverTestLifecycle drives the temporary instance through the same
@@ -183,17 +175,41 @@ func runDriverTestLifecycle(ctx context.Context, driver core.Driver, cfg core.Dr
 		// Stop on every path — success, failure, and timeout alike — so
 		// no connection or device handle is ever leaked.
 		defer stopDriverTestInstance(driver, cfg.Name)
-		result := driverTestResult{}
 		if err := driver.Init(ctx, cfg); err != nil {
-			result.err = err.Error()
+			ch <- driverTestResult{state: "init_failed", err: err.Error()}
+		} else if ctx.Err() != nil {
+			ch <- driverTestResult{state: "timeout", err: ctx.Err().Error()}
 		} else if err := driver.Start(ctx); err != nil {
-			result.err = err.Error()
+			ch <- driverTestResult{state: "start_failed", err: err.Error()}
 		} else {
-			result.connected = true
+			ch <- checkDriverConnection(ctx, driver)
 		}
-		ch <- result
 	}()
 	return ch
+}
+
+// Start can return nil after a failed initial dial and schedule recovery.
+// Report that failure immediately. Only wait for an outstanding connection
+// attempt, never for a retry or for a sample from the device.
+func checkDriverConnection(ctx context.Context, driver core.Driver) driverTestResult {
+	for ctx.Err() == nil {
+		status := driver.Status()
+		state := status.State.String()
+		if status.State == core.StateConnected {
+			return driverTestResult{state: state}
+		}
+		if status.LastError != "" {
+			return driverTestResult{state: state, err: status.LastError}
+		}
+		if status.State != core.StateConnecting {
+			return driverTestResult{state: state, err: "driver is " + state}
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	return driverTestResult{state: "timeout", err: ctx.Err().Error()}
 }
 
 // stopDriverTestInstance stops the temporary instance with a bounded

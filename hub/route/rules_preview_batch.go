@@ -1,7 +1,6 @@
 package route
 
 import (
-	"encoding/json"
 	"log/slog"
 	"net/http"
 
@@ -22,8 +21,8 @@ type previewBatchRequest struct {
 }
 
 type previewBatchCase struct {
-	Point    core.DataPoint `json:"point"`
-	Expected *bool          `json:"expected,omitempty"`
+	Point    previewPoint `json:"point"`
+	Expected *bool        `json:"expected,omitempty"`
 }
 
 type previewBatchResult struct {
@@ -46,7 +45,7 @@ type previewBatchResponse struct {
 // points in the scratch engine. The active rule set is never touched.
 func previewRuleBatch(w http.ResponseWriter, r *http.Request) {
 	var req previewBatchRequest
-	if err := json.NewDecoder(limitedBody(r).Body).Decode(&req); err != nil {
+	if err := decodePreview(r, &req.Match, "cases", &req.Cases); err != nil {
 		renderError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -71,7 +70,7 @@ func previewRuleBatch(w http.ResponseWriter, r *http.Request) {
 
 	points := make([]core.DataPoint, len(req.Cases))
 	for i := range req.Cases {
-		points[i] = req.Cases[i].Point
+		points[i] = core.DataPoint(req.Cases[i].Point)
 	}
 	results, compileErr := previewer.PreviewRuleBatch(req.Match, points)
 	resp := previewBatchResponse{Results: make([]previewBatchResult, 0, len(req.Cases))}

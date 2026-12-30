@@ -22,15 +22,10 @@ type processingCore struct {
 
 	alertHandlers []func(point core.DataPoint, rule core.Rule)
 
-	// alerts is the first-class alert registry. It is re-created by every
-	// engine Start alongside the other pipeline state; nil-safe guards
-	// keep direct processPoint calls (tests) working on unstarted engines.
+	// The registry pointer stays stable across runs and public readers.
 	alerts *alertManager
 
-	// alertActiveWindow is the alert lifetime after its last fire,
-	// parsed from global.engine.alert-active-window (default
-	// core.DefaultAlertActiveWindow) and consumed when Start builds the
-	// registry.
+	// alertActiveWindow is the alert lifetime after its last fire.
 	alertActiveWindow time.Duration
 
 	// badQualityPolicy controls how DataPoints with QualityBad are
@@ -254,8 +249,12 @@ type publishTargetEntry struct {
 func (p *processingCore) publishToTargets(point core.DataPoint, targets []string) {
 	// Snapshot transports and batchers under RLock, then release the
 	// lock before calling Publish.
+	var single [1]publishTargetEntry
+	snapshot := single[:0]
+	if len(targets) > len(single) {
+		snapshot = make([]publishTargetEntry, 0, len(targets))
+	}
 	p.eng.mu.RLock()
-	snapshot := make([]publishTargetEntry, 0, len(targets))
 	for _, targetName := range targets {
 		transport, ok := p.eng.transportMgr.transports[targetName]
 		if !ok {
@@ -357,6 +356,7 @@ func (e *CoreCEngine) OnAlert(handler func(point core.DataPoint, rule core.Rule)
 // applyConfig covers the processing pipeline's tuning knobs. Zero/unset
 // values keep the New() defaults.
 func (p *processingCore) applyConfig(cfg *core.EngineConfig) {
+	p.dataBusSize = core.DefaultDataBusSize
 	if cfg.DataBusSize > 0 {
 		p.dataBusSize = cfg.DataBusSize
 	}

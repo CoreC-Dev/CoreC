@@ -37,6 +37,13 @@ type scheduler struct {
 	wg sync.WaitGroup
 }
 
+// Only the task goroutine and its synchronous read callback access these
+// timestamps. A delayed tick and time spent preparing a timeout are distinct.
+type readTiming struct {
+	tick, start, ready time.Time
+	budget             time.Duration
+}
+
 type taskRunner struct {
 	task   core.ScheduleTask
 	cancel context.CancelFunc
@@ -51,21 +58,25 @@ type taskRunner struct {
 	// heartbeats counts samples released by an elapsed enforce-interval
 	// heartbeat (atomic: read from the metrics path without s.mu).
 	heartbeats atomic.Uint64
-	// Trigger gating state, derived from the tag configs at AddTask time.
-	// groupTrigger maps a trigger-group name to the tag whose value decides
-	// it; gated maps the same group name to the tags read only when that
-	// condition evaluates true. Both nil for ordinary tasks, which is the
-	// common case and keeps the read path a single call.
-	groupTrigger map[string]string
-	gated        map[string][]string
+	gate       *triggerGate
+	phase      readPhase
 
-	// skipped counts suppressions per group, exposed as
-	// corec_trigger_group_skipped_total{driver}.
+	// Health and the task goroutine share these three fields. Log throttles
+	// and inError are private to the task goroutine.
+	healthMu          sync.Mutex
+	overrunsTotal     uint64
+	consecutiveErrors int
+	degraded          bool
+
+	// skipped counts cycles with one or more suppressed details.
 	skipped atomic.Uint64
 
-	lastErrLog time.Time
-	lastErrMsg string
-	errCount   uint64
+	timing readTiming
+
+	lastErrLog        time.Time
+	lastErrMsg        string
+	errCount          uint64 // throttled log window only
+	readFailuresTotal uint64 // all failed cycles, including recovered failures
 
 	// Overrun throttling state. overrunCount is the windowed counter
 	// printed by the throttled log (reset each time the log fires);
@@ -73,11 +84,7 @@ type taskRunner struct {
 	// Health() for Prometheus — never reset.
 	lastOverrunLog time.Time
 	overrunCount   uint64
-	overrunsTotal  uint64
-
-	inError           bool
-	consecutiveErrors int  // consecutive error ticks for auto-degrade
-	degraded          bool // currently running at degraded interval
+	inError        bool
 }
 
 // NewScheduler creates a new scheduler.
@@ -126,8 +133,19 @@ func (s *scheduler) Stop() error {
 }
 
 func (s *scheduler) AddTask(task core.ScheduleTask) error {
+	return addScheduledTask(s, task, readPhase{})
+}
+
+func addScheduledTask(s *scheduler, task core.ScheduleTask, phase readPhase) error {
+	runner, err := newTaskRunner(task)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return s.ctx.Err()
+	}
 
 	if existing, ok := s.tasks[task.ID]; ok {
 		existing.cancel()
@@ -138,20 +156,13 @@ func (s *scheduler) AddTask(task core.ScheduleTask) error {
 		ctx = context.Background()
 	}
 	taskCtx, taskCancel := context.WithCancel(ctx)
-	runner := &taskRunner{
-		task:         task,
-		cancel:       taskCancel,
-		lastValues:   make(map[string]float64),
-		lastSent:     make(map[string]time.Time),
-		groupTrigger: task.GroupTrigger,
-		gated:        task.GroupGated,
-	}
+	runner.cancel, runner.phase = taskCancel, phase
 	s.tasks[task.ID] = runner
 
 	s.wg.Add(1)
 	go s.runTask(taskCtx, runner)
 
-	slog.Info("task added", "id", task.ID, "driver", task.Driver, "interval", task.Interval, "tags", len(task.Tags))
+	slog.Info("task added", "id", task.ID, "driver", task.Driver, "interval", task.Interval, "phase", phase.delay, "tags", len(task.Tags))
 	return nil
 }
 
@@ -181,6 +192,7 @@ func (s *scheduler) Health() []core.TaskHealth {
 			h = &core.TaskHealth{Driver: t.task.Driver}
 			byDriver[t.task.Driver] = h
 		}
+		t.healthMu.Lock()
 		if t.degraded {
 			h.Degraded = true
 		}
@@ -188,6 +200,7 @@ func (s *scheduler) Health() []core.TaskHealth {
 			h.ConsecutiveErrors = t.consecutiveErrors
 		}
 		h.OverrunsTotal += t.overrunsTotal
+		t.healthMu.Unlock()
 		h.HeartbeatsTotal += t.heartbeats.Load()
 		h.TriggerSkipsTotal += t.skipped.Load()
 	}
@@ -221,6 +234,13 @@ func (s *scheduler) Resume() error {
 // from the tasks map so the task goroutines exit (PauseDriver only sets a
 // flag and leaves the goroutines running).
 func (s *scheduler) RemoveDriverTasks(driverName string) {
+	cancelDriverTasks(s, driverName, true)
+}
+
+func cancelDriverTasks(s *scheduler, driverName string, forgetPause bool) {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
 	for id, t := range s.tasks {
 		if t.task.Driver == driverName {
@@ -228,7 +248,9 @@ func (s *scheduler) RemoveDriverTasks(driverName string) {
 			delete(s.tasks, id)
 		}
 	}
-	delete(s.paused, driverName)
+	if forgetPause {
+		delete(s.paused, driverName)
+	}
 	s.mu.Unlock()
 }
 
@@ -272,6 +294,10 @@ func (s *scheduler) runTask(ctx context.Context, runner *taskRunner) {
 	if interval <= 0 {
 		interval = core.DefaultTagInterval
 	}
+	// Delay ticker creation once; the first read still waits a full period.
+	if !waitForPhase(ctx, runner.phase.delay) {
+		return
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -281,11 +307,16 @@ func (s *scheduler) runTask(ctx context.Context, runner *taskRunner) {
 	const degradeAfterErrors = 5
 	degradedInterval := max(interval*10, 10*time.Second)
 
+	readTimeout := task.ReadTimeout
+	if readTimeout <= 0 {
+		readTimeout = interval
+	}
 	for {
+		var tick time.Time
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case tick = <-ticker.C:
 		}
 
 		if s.globalPaused.Load() {
@@ -299,59 +330,30 @@ func (s *scheduler) runTask(ctx context.Context, runner *taskRunner) {
 			continue
 		}
 
-		start := time.Now()
-
-		// Execute read with timeout. Use the task's ReadTimeout if
-		// configured (>0), otherwise fall back to the interval.
-		readTimeout := task.ReadTimeout
-		if readTimeout <= 0 {
-			readTimeout = interval
-		}
+		runner.timing = readTiming{tick: tick, start: time.Now(), budget: readTimeout}
 		readCtx, readCancel := context.WithTimeout(ctx, readTimeout)
+		runner.timing.ready = time.Now()
 
-		// Condition-gated reads: poll the group conditions first, then read
-		// only the groups whose condition evaluated true. Ordinary tasks (no
-		// gated tags) read task.Tags in one call. The conditions
-		// themselves are always published -- a consumer watching the flag
-		// must see it change even in the cycle where the details are skipped.
-		readTags := task.Tags
-		var plan *triggerPlan
-		var values []core.TagValue
-		var err error
-		if len(runner.gated) > 0 {
-			p := runner.gateTriggerTags(readCtx, task, s.readFunc)
-			plan = &p
-			readTags = p.read
-			values = append(values, p.conditions...)
-		}
-		if len(readTags) > 0 {
-			detail, readErr := s.readFunc(readCtx, task.Driver, readTags)
-			if readErr != nil {
-				err = readErr
-			} else {
-				values = append(values, detail...)
-			}
-		}
+		values, plan, err := runner.readCycle(readCtx, s.readFunc)
 		readCancel()
+		if ctx.Err() != nil {
+			return
+		}
 
-		latency := time.Since(start)
+		latency := time.Since(runner.timing.start)
 		s.logOverrunIfNeeded(runner, task, latency, interval)
 
 		if err != nil {
 			handleReadError(runner, task, err, interval, degradedInterval, degradeAfterErrors, s.errorThrottleWindow, ticker)
-			continue
-		}
-
-		if runner.inError {
+		} else if runner.inError {
 			handleRecovery(runner, task, interval, ticker)
 		}
 
-		if len(values) == 0 {
-			continue
-		}
-
 		values = applyDeadbandFilter(runner, values)
-		if len(values) > 0 {
+		if len(values) > 0 || (plan != nil && len(plan.suppressed) > 0) {
+			if !runner.phase.beforeDispatch(ctx, tick, interval, len(values)) {
+				return
+			}
 			s.onData(task.Driver, values, plan, task.Priority)
 		}
 	}
@@ -363,7 +365,9 @@ func (s *scheduler) logOverrunIfNeeded(runner *taskRunner, task core.ScheduleTas
 		return
 	}
 	runner.overrunCount++
+	runner.healthMu.Lock()
 	runner.overrunsTotal++
+	runner.healthMu.Unlock()
 	if time.Since(runner.lastOverrunLog) < s.errorThrottleWindow {
 		return
 	}
@@ -371,6 +375,9 @@ func (s *scheduler) logOverrunIfNeeded(runner *taskRunner, task core.ScheduleTas
 		"task", task.ID,
 		"latency", latency,
 		"interval", interval,
+		"tick_delay", runner.timing.start.Sub(runner.timing.tick),
+		"context_setup", runner.timing.ready.Sub(runner.timing.start),
+		"read_timeout", runner.timing.budget,
 		"occurrences", runner.overrunCount,
 	)
 	runner.lastOverrunLog = time.Now()
@@ -382,6 +389,7 @@ func (s *scheduler) logOverrunIfNeeded(runner *taskRunner, task core.ScheduleTas
 func handleReadError(runner *taskRunner, task core.ScheduleTask, err error, interval, degradedInterval time.Duration, degradeAfterErrors int, errorThrottleWindow time.Duration, ticker *time.Ticker) {
 	errMsg := err.Error()
 	runner.errCount++
+	runner.readFailuresTotal++
 	now := time.Now()
 
 	// Log immediately on first failure or when error message changes,
@@ -391,24 +399,33 @@ func handleReadError(runner *taskRunner, task core.ScheduleTask, err error, inte
 			"task", task.ID,
 			"driver", task.Driver,
 			"error", err,
+			"tick_delay", runner.timing.start.Sub(runner.timing.tick),
+			"context_setup", runner.timing.ready.Sub(runner.timing.start),
+			"read_timeout", runner.timing.budget,
 			"repeated_count", runner.errCount,
+			"read_failures_total", runner.readFailuresTotal,
 		)
 		runner.lastErrLog = now
 		runner.lastErrMsg = errMsg
 		runner.errCount = 0
 	}
 	runner.inError = true
+	runner.healthMu.Lock()
 	runner.consecutiveErrors++
-
-	if runner.consecutiveErrors >= degradeAfterErrors && !runner.degraded {
+	streak := runner.consecutiveErrors
+	degrade := streak >= degradeAfterErrors && !runner.degraded
+	if degrade {
 		runner.degraded = true
+	}
+	runner.healthMu.Unlock()
+	if degrade {
 		ticker.Reset(degradedInterval)
 		slog.Warn("scheduler auto-degrade: stretching interval due to sustained errors",
 			"task", task.ID,
 			"driver", task.Driver,
 			"original_interval", interval,
 			"degraded_interval", degradedInterval,
-			"consecutive_errors", runner.consecutiveErrors,
+			"consecutive_errors", streak,
 		)
 	}
 }
@@ -418,14 +435,17 @@ func handleRecovery(runner *taskRunner, task core.ScheduleTask, interval time.Du
 	slog.Info("read recovered",
 		"task", task.ID,
 		"driver", task.Driver,
+		"read_failures_total", runner.readFailuresTotal,
 	)
 	runner.inError = false
 	runner.lastErrMsg = ""
 	runner.errCount = 0
+	runner.healthMu.Lock()
 	runner.consecutiveErrors = 0
-
-	if runner.degraded {
-		runner.degraded = false
+	wasDegraded := runner.degraded
+	runner.degraded = false
+	runner.healthMu.Unlock()
+	if wasDegraded {
 		ticker.Reset(interval)
 		slog.Info("scheduler auto-degrade: restoring original interval",
 			"task", task.ID,
@@ -449,7 +469,7 @@ func applyDeadbandFilter(runner *taskRunner, values []core.TagValue) []core.TagV
 	}
 	// Lazily allocated so a runner built without AddTask (tests, embedded
 	// callers) does not need to know about the heartbeat clock.
-	if runner.lastSent == nil {
+	if len(runner.task.EnforceIntervals) != 0 && runner.lastSent == nil {
 		runner.lastSent = make(map[string]time.Time)
 	}
 	filtered := make([]core.TagValue, 0, len(values))
@@ -472,7 +492,9 @@ func applyDeadbandFilter(runner *taskRunner, values []core.TagValue) []core.TagV
 		if !hasLast || math.Abs(numVal-lastVal) >= threshold {
 			filtered = append(filtered, v)
 			runner.lastValues[v.Tag] = numVal
-			runner.lastSent[v.Tag] = time.Now()
+			if runner.task.EnforceIntervals[v.Tag] > 0 {
+				runner.lastSent[v.Tag] = time.Now()
+			}
 			continue
 		}
 		// The value stayed inside the deadband. If the tag declares a

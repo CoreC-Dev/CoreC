@@ -207,15 +207,18 @@ type DataPoint struct {
 
 // WriteResult represents the result of a write operation.
 type WriteResult struct {
-	Success bool   `json:"success"`
-	Error   string `json:"error,omitempty"`
+	Success   bool   `json:"success"`
+	Error     string `json:"error,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	// OutcomeUnknown means the operation may have taken effect despite Success=false.
+	OutcomeUnknown bool `json:"outcome_unknown,omitempty"`
 }
 
-// WriteAuditEntry records a single write attempt — success or failure —
+// WriteAuditEntry records a single write attempt, including unconfirmed writes,
 // in the engine's bounded write audit history, exposed via
 // GET /write/history. Unlike the dead-letter queue (which only keeps
 // failures that exhausted all retries), the audit history retains the
-// most recent writes of both outcomes.
+// most recent attempts regardless of outcome.
 type WriteAuditEntry struct {
 	Timestamp time.Time `json:"timestamp"`
 	Driver    string    `json:"driver"`
@@ -225,17 +228,19 @@ type WriteAuditEntry struct {
 	Type      DataType  `json:"type"`
 	Success   bool      `json:"success"`
 	Error     string    `json:"error,omitempty"`
-	// Source is the write's origin: "api" (direct HTTP write) or
-	// "command" (reverse-path command from a transport). Always set by
-	// the engine on recorded entries.
+	// Source identifies the write path: "api" (POST /write), "api-batch"
+	// (one attempt per POST /write/batch item) or "command" (transport).
 	Source string `json:"source"`
-	// Remote is the caller's network address for API-originated writes;
-	// empty for transport-originated commands.
+	// Remote is the HTTP caller's address for api and api-batch writes.
+	// The command channel supplies no verified peer address.
 	Remote string `json:"remote,omitempty"`
 	// Raw records whether the write bypassed the scale/offset inverse
 	// transform (WriteCommand.Raw), so the compliance trail shows whether
 	// the recorded Value is the engineering value or the raw device value.
-	Raw bool `json:"raw,omitempty"`
+	Raw       bool   `json:"raw,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	// OutcomeUnknown carries the uncertainty of this attempt, not of any later retry.
+	OutcomeUnknown bool `json:"outcome_unknown,omitempty"`
 }
 
 // DeadLetterEntry represents a failed write command stored in the dead
