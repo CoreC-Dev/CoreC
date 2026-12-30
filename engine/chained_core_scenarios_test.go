@@ -760,7 +760,7 @@ func TestScenario7_BidirectionalCascade(t *testing.T) {
 			if written[0].Tag != "setpoint" {
 				t.Errorf("downstream: expected tag setpoint, got %s", written[0].Tag)
 			}
-			if v, ok := written[0].Value.(float64); !ok || v != 42.0 {
+			if v, ok := written[0].Value.(float32); !ok || v != 42.0 {
 				t.Errorf("downstream: expected value 42.0, got %v", written[0].Value)
 			}
 			break

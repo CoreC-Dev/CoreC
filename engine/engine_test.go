@@ -5,8 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/CoreC-Dev/CoreC/common/testutil"
-
 	"github.com/CoreC-Dev/CoreC/core"
 )
 
@@ -239,7 +237,7 @@ func TestEngineLifecycle(t *testing.T) {
 	}
 
 	// Write a tag
-	wRes, err := eng.WriteTag(ctx, core.WriteCommand{Driver: "d1", Tag: "temp", Value: 99.0})
+	wRes, err := eng.WriteTag(ctx, core.WriteCommand{Driver: "d1", Tag: "temp", Value: 99.0, Type: core.TypeFloat64})
 	if err != nil || !wRes.Success {
 		t.Fatalf("WriteTag failed: res=%+v, err=%v", wRes, err)
 	}
@@ -306,52 +304,32 @@ func TestGroupEnrichment(t *testing.T) {
 		t.Fatalf("Engine.Start failed: %v", err)
 	}
 
-	// Wait for at least one scheduled tick to be collected before stopping.
-	if !testutil.WaitFor(2*time.Second, func() bool {
-		return len(eng.LatestValues("d1")) > 0
-	}) {
-		t.Fatal("timed out waiting for scheduler to collect data")
-	}
+	defer func() {
+		if err := eng.Stop(); err != nil {
+			t.Errorf("Engine.Stop failed: %v", err)
+		}
+	}()
 
-	// Stop the engine before draining.  The scheduler publishes every
-	// 50 ms; if left running the drain loop's 100 ms timeout would
-	// never fire (a new point always arrives first), causing an
-	// infinite loop / test timeout.
-	if err := eng.Stop(); err != nil {
-		t.Fatalf("Engine.Stop failed: %v", err)
-	}
-
+	// The cache can contain one point while the other is still queued.
+	// Observe both publications before shutdown, with one bounded deadline.
 	tr, ok := eng.GetTransport("t1")
 	if !ok {
 		t.Fatal("transport t1 not found")
 	}
-	mt := tr.(*mockTransport)
-
-	sawTempGroup := false
-	sawPressureNoGroup := false
-	// Drain whatever has been published so far.
-drain:
-	for {
+	published := tr.(*mockTransport).published
+	want := map[string]string{"temp": "sensors", "pressure": ""}
+	deadline := time.After(2 * time.Second)
+	for len(want) > 0 {
 		select {
-		case p := <-mt.published:
-			switch p.Tag {
-			case "temp":
-				if p.Group == "sensors" && p.Driver == "d1" {
-					sawTempGroup = true
+		case p := <-published:
+			if group, needed := want[p.Tag]; needed {
+				if p.Driver != "d1" || p.Group != group {
+					t.Fatalf("published %s: driver=%q group=%q, want d1/%q", p.Tag, p.Driver, p.Group, group)
 				}
-			case "pressure":
-				if p.Group == "" && p.Driver == "d1" {
-					sawPressureNoGroup = true
-				}
+				delete(want, p.Tag)
 			}
-		case <-time.After(100 * time.Millisecond):
-			break drain
+		case <-deadline:
+			t.Fatalf("missing publications: %v", want)
 		}
-	}
-	if !sawTempGroup {
-		t.Error("expected a published point with tag=temp and group=sensors, none seen")
-	}
-	if !sawPressureNoGroup {
-		t.Error("expected a published point with tag=pressure and empty group, none seen")
 	}
 }

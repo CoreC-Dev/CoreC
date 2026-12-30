@@ -891,60 +891,113 @@ var (
 	errConfigRejected  = errors.New("config validation failed: rule r1: target transport \"mqtt1\" not found")
 )
 
-// TestTagsFiltering pins server-side ?driver=/?tag=/?prefix= filtering
-// on GET /tags — thousand-tag deployments stop shipping the full map
-// per query.
+type tagQueryEngine struct {
+	mockEngineV2
+	calls  int
+	driver string
+}
+
+func (e *tagQueryEngine) LatestValues(driver string) map[string]core.DataPoint {
+	e.calls++
+	e.driver = driver
+	return e.mockEngineV2.LatestValues(driver)
+}
+
+func (e *tagQueryEngine) StaleThreshold() time.Duration { return time.Minute }
+
 func TestTagsFiltering(t *testing.T) {
-	eng := &mockEngineV2{
-		tagsByDriver: map[string]map[string]core.DataPoint{
-			"plc1": {
-				"temperature": {Driver: "plc1", Tag: "temperature", Value: 90.0},
-				"pressure":    {Driver: "plc1", Tag: "pressure", Value: 1.5},
-			},
-			"plc2": {
-				"temperature": {Driver: "plc2", Tag: "temperature", Value: 40.0},
-				"humidity":    {Driver: "plc2", Tag: "humidity", Value: 55.0},
-			},
+	eng := &tagQueryEngine{}
+	eng.tagsByDriver = map[string]map[string]core.DataPoint{
+		"empty": {},
+		"plc1": {
+			"temperature": {Driver: "plc1", Tag: "temperature", Type: core.TypeFloat64, Value: 90.0},
+			"pressure":    {Driver: "plc1", Tag: "pressure", Type: core.TypeFloat64, Value: 1.5},
 		},
-		flatTags: map[string]core.DataPoint{
-			// Flattened view: last writer wins for the shared name.
-			"temperature": {Driver: "plc2", Tag: "temperature", Value: 40.0},
-			"pressure":    {Driver: "plc1", Tag: "pressure", Value: 1.5},
-			"humidity":    {Driver: "plc2", Tag: "humidity", Value: 55.0},
+		"plc2": {
+			"temperature": {Driver: "plc2", Tag: "temperature", Type: core.TypeFloat64, Value: 40.0},
+			"humidity":    {Driver: "plc2", Tag: "humidity", Type: core.TypeFloat64, Value: 55.0},
 		},
 	}
-	ts := newTestServer("", eng)
-	defer ts.Close()
+	eng.flatTags = map[string]core.DataPoint{
+		"temperature": eng.tagsByDriver["plc2"]["temperature"],
+		"pressure":    eng.tagsByDriver["plc1"]["pressure"],
+		"humidity":    eng.tagsByDriver["plc2"]["humidity"],
+	}
+	defer SetEngine(getEngine())
+	SetEngine(eng)
+	handler := router(t.Context(), "", nil, 0, false, false)
+	flat := map[string]float64{"temperature": 40, "pressure": 1.5, "humidity": 55}
+	for _, tc := range []struct {
+		query, driver string
+		want          map[string]float64
+	}{
+		{"", "", flat},
+		{"?driver=", "", flat},
+		{"?driver=plc2", "plc2", map[string]float64{"temperature": 40, "humidity": 55}},
+		{"?prefix=temp", "", map[string]float64{"temperature": 40}},
+		{"?tag=hum", "", map[string]float64{"humidity": 55}},
+		{"?driver=plc1&prefix=temp&tag=ure", "plc1", map[string]float64{"temperature": 90}},
+		{"?driver=plc1&prefix=temp&tag=press", "plc1", map[string]float64{}},
+		{"?driver=plc2&tag=hum", "plc2", map[string]float64{"humidity": 55}},
+		{"?driver=empty", "empty", map[string]float64{}},
+		{"?driver=unknown", "unknown", nil},
+		{"?driver=unknown&prefix=temp", "unknown", map[string]float64{}},
+	} {
+		t.Run("tags"+tc.query, func(t *testing.T) {
+			eng.calls = 0
+			out := httptest.NewRecorder()
+			handler.ServeHTTP(out, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/tags"+tc.query, http.NoBody))
+			if eng.calls != 1 || eng.driver != tc.driver {
+				t.Fatalf("LatestValues called %d times, last driver %q; want once with %q", eng.calls, eng.driver, tc.driver)
+			}
+			var body struct {
+				Tags map[string]core.DataPoint `json:"tags"`
+			}
+			if err := json.Unmarshal(out.Body.Bytes(), &body); err != nil || out.Code != http.StatusOK {
+				t.Fatalf("status %d, decode error %v: %s", out.Code, err, out.Body)
+			}
+			if (body.Tags == nil) != (tc.want == nil) || len(body.Tags) != len(tc.want) {
+				t.Fatalf("tags = %#v, want %#v", body.Tags, tc.want)
+			}
+			for name, value := range tc.want {
+				p := body.Tags[name]
+				if p.Value != value || !p.IsStale || (tc.driver != "" && p.Driver != tc.driver) {
+					t.Errorf("%s = %+v, want stale point with value %v", name, p, value)
+				}
+				if eng.flatTags[name].IsStale || eng.tagsByDriver[p.Driver][name].IsStale {
+					t.Errorf("staleness annotation mutated the shared snapshot for %s", name)
+				}
+			}
+		})
+	}
+}
 
-	get := func(q string) map[string]core.DataPoint {
-		t.Helper()
-		resp := authedGet(t, ts, "/tags"+q, "")
-		defer resp.Body.Close()
-		var body struct {
-			Tags map[string]core.DataPoint `json:"tags"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		return body.Tags
-	}
-
-	// driver filter: only that driver's snapshot.
-	if got := get("?driver=plc2"); len(got) != 2 || got["humidity"].Driver != "plc2" {
-		t.Errorf("?driver=plc2 = %v", got)
-	}
-	// prefix filter on the flattened view (last writer wins for the
-	// shared temperature name: plc2's 40).
-	if got := get("?prefix=temp"); len(got) != 1 || got["temperature"].Value != 40.0 {
-		t.Errorf("?prefix=temp = %v (flattened: last writer wins)", got)
-	}
-	// substring filter.
-	if got := get("?tag=hum"); len(got) != 1 || got["humidity"].Value != 55.0 {
-		t.Errorf("?tag=hum = %v", got)
-	}
-	// combined driver + tag narrows within the driver.
-	if got := get("?driver=plc2&tag=hum"); len(got) != 1 || got["humidity"].Value != 55.0 {
-		t.Errorf("?driver=plc2&tag=hum = %v", got)
+func BenchmarkGetAllTagsByDriver(b *testing.B) {
+	for _, total := range []int{100, 10_000} {
+		b.Run(fmt.Sprintf("total=%d", total), func(b *testing.B) {
+			eng := &tagQueryEngine{}
+			eng.tagsByDriver = map[string]map[string]core.DataPoint{"plc1": {}}
+			eng.flatTags = make(map[string]core.DataPoint, total)
+			for i := range total {
+				p := core.DataPoint{Driver: "other", Tag: fmt.Sprintf("tag%05d", i), Type: core.TypeInt32, Value: i}
+				if i < 100 {
+					p.Driver = "plc1"
+					eng.tagsByDriver[p.Driver][p.Tag] = p
+				}
+				eng.flatTags[p.Tag] = p
+			}
+			defer SetEngine(getEngine())
+			SetEngine(eng)
+			req := httptest.NewRequestWithContext(b.Context(), http.MethodGet, "/tags?driver=plc1", http.NoBody)
+			b.ReportAllocs()
+			for b.Loop() {
+				out := httptest.NewRecorder()
+				getAllTags(out, req)
+				if out.Code != http.StatusOK {
+					b.Fatalf("status = %d", out.Code)
+				}
+			}
+		})
 	}
 }
 

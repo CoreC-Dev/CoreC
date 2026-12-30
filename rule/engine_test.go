@@ -388,8 +388,7 @@ func TestDriverIndexNoMatchStats(t *testing.T) {
 	if statMap["plc-rule"].MissCount != 1 {
 		t.Errorf("plc-rule miss count: expected 1, got %d", statMap["plc-rule"].MissCount)
 	}
-	// modbus-rule: not evaluated (different driver), but no match found
-	// so all rules would have been evaluated → RecordMiss called
+	// modbus-rule: driver mismatch is a miss before the end of the scan.
 	if statMap["modbus-rule"].MissCount != 1 {
 		t.Errorf("modbus-rule miss count: expected 1, got %d", statMap["modbus-rule"].MissCount)
 	}

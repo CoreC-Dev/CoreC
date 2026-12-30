@@ -44,7 +44,7 @@ Subscribe(ctx context.Context, tags []string) (<-chan DataPoint, error)
 
 ### 3. 北向控制指令
 
-云端通过 MQTT command topic 下发写指令（`WriteCommand`：driver/device/tag/value/type，`device` 为保留字段、当前未使用）。`Source`（`api` 或 `command`）、`Remote`（API 调用方地址）由信任边界（route handler / 命令监听器）盖章，不信任客户端载荷，均为 omitempty；`Raw=true` 时跳过 scale/offset 反变换，按原始设备值写入。
+云端通过 MQTT command topic 下发写指令（`WriteCommand`：driver/device/tag/value/type，`device` 为保留字段、当前未使用）。引擎命令监听器将 `Source` 设为 `command`。HTTP 处理器将单次写入标为 `api`、批量写入的每一项标为 `api-batch`，并用调用方地址覆盖 `Remote`。`Raw=true` 时跳过 scale/offset 反变换，按原始设备值写入。
 
 流向：MQTT 订阅 command-topic → `Transport.OnCommand()` → `startCommandListener` → `Driver.Write()` → PLC
 

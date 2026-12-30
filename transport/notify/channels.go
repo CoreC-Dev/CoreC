@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/smtp"
+	neturl "net/url"
 	"strings"
 	"text/template"
 	"time"
@@ -32,6 +33,23 @@ func buildSender(channel string, settings map[string]any, tmpl *template.Templat
 	default:
 		return nil, fmt.Errorf("unsupported channel: %s", channel)
 	}
+}
+
+// targetLabel excludes URL credentials, paths, query strings and fragments.
+func targetLabel(s sender) string {
+	var raw string
+	switch v := s.(type) {
+	case *webhookSender:
+		raw = v.url
+	case *genericWebhookSender:
+		raw = v.url
+	case *emailSender:
+		return strings.Join(v.to, ", ")
+	}
+	if u, err := neturl.Parse(raw); err == nil {
+		return u.Host
+	}
+	return ""
 }
 
 // Slack / Teams
@@ -138,10 +156,7 @@ func (g *genericWebhookSender) send(ctx context.Context, point core.DataPoint) e
 		return fmt.Errorf("webhook request: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("webhook returned status %d", resp.StatusCode)
-	}
-	return nil
+	return checkResponse(resp, true)
 }
 
 // postJSON is the shared HTTP POST helper for JSON payloads.
@@ -156,11 +171,27 @@ func postJSON(ctx context.Context, client *http.Client, url string, body []byte)
 		return fmt.Errorf("http request: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return errRateLimited
-	}
+	return checkResponse(resp, false)
+}
+
+type channelRejection struct{ error }
+
+// A redirected request may have changed method or destination. Its success
+// does not confirm that the intended receiver accepted the notification.
+var errUnconfirmed = fmt.Errorf("unconfirmed webhook response")
+
+func checkResponse(resp *http.Response, generic bool) error {
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("http status %d", resp.StatusCode)
+		if generic {
+			return &channelRejection{fmt.Errorf("webhook returned status %d", resp.StatusCode)}
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return errRateLimited
+		}
+		return &channelRejection{fmt.Errorf("http status %d", resp.StatusCode)}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || resp.Request.Response != nil {
+		return errUnconfirmed
 	}
 	return nil
 }
@@ -274,4 +305,4 @@ func reqInt(settings map[string]any, key string) (int, error) {
 }
 
 // errRateLimited is returned when the channel responds with HTTP 429.
-var errRateLimited = fmt.Errorf("channel rate limited (HTTP 429)")
+var errRateLimited = &channelRejection{fmt.Errorf("channel rate limited (HTTP 429)")}
